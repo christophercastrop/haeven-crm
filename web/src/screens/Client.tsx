@@ -25,7 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { api, changed, message, shrinkPhoto, uploadPhoto, useLoad } from "../api";
+import { api, changed, message, onPc, shrinkPhoto, uploadPhoto, useLoad } from "../api";
 import { ago, euro, fDay, fTime, fullName, plural, recipeText } from "../format";
 import { go, useUnsaved } from "../router";
 import { useSession } from "../session";
@@ -93,7 +93,10 @@ export function ClientScreen({ id, query, back }: { id: number; query: URLSearch
         sub={sub}
         back={back}
         action={
-          v.client.phone && (
+          v.client.phone &&
+          (onPc ? (
+            <p className="select-all text-lg tabular-nums">{v.client.phone}</p>
+          ) : (
             <a
               href={`tel:${v.client.phone.replace(/[^\d+]/g, "")}`}
               aria-label={`Llamar al ${v.client.phone}`}
@@ -102,7 +105,7 @@ export function ClientScreen({ id, query, back }: { id: number; query: URLSearch
             >
               <Phone size={20} aria-hidden />
             </a>
-          )
+          ))
         }
       />
       <div className="space-y-3">

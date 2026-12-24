@@ -1,0 +1,46 @@
+name: Instalador
+
+# Genera el instalador de Windows, lo instala en una máquina limpia y comprueba que funciona.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: [main]
+    paths: ["src-tauri/**", "crates/**", "web/src/**", "web/package-lock.json", "Cargo.lock", "scripts/probar-instalador.ps1", ".github/workflows/instalador.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Crear y probar
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: instalador-${{ hashFiles('Cargo.lock') }}
+      - run: npm ci && npm run build
+        working-directory: web
+      - run: ./web/node_modules/.bin/tauri build --ci -- --locked
+        shell: bash
+      - run: cargo clippy -p haeven-crm --release --locked -- -D warnings
+      - run: ./scripts/probar-instalador.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: instalador
+          path: |
+            target/release/bundle/nsis/*.exe
+            prueba/*
+          retention-days: 90

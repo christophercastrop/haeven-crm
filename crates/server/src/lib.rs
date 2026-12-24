@@ -71,7 +71,10 @@ impl App {
     }
 
     /// Ejecuta una operación con los datos fuera del hilo de red.
-    pub async fn with<T: Send + 'static>(&self, f: impl FnOnce(&mut Store) -> haeven_core::Result<T> + Send + 'static) -> Result<T, ApiError> {
+    pub async fn with<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Store) -> haeven_core::Result<T> + Send + 'static,
+    ) -> Result<T, ApiError> {
         let app = self.clone();
         blocking(move || {
             // Un pánico anterior no deja datos a medias (cada escritura es una transacción): se puede seguir.
@@ -82,8 +85,22 @@ impl App {
     }
 }
 
-pub(crate) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> haeven_core::Result<T> + Send + 'static) -> Result<T, ApiError> {
-    tokio::task::spawn_blocking(f).await.map_err(|e| ApiError::from(Error::internal(e)))?.map_err(ApiError::from)
+pub(crate) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> haeven_core::Result<T> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| ApiError::from(Error::internal(e)))?
+        .map_err(ApiError::from)
+}
+
+/// Atiende hasta que falle. La dirección de quien llama es la del socket: de ella dependen los permisos.
+pub async fn serve(listener: tokio::net::TcpListener, router: axum::Router) -> std::io::Result<()> {
+    axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
 }
 
 pub struct ApiError {
@@ -93,7 +110,10 @@ pub struct ApiError {
 
 impl ApiError {
     pub(crate) fn new(status: StatusCode, message: impl Into<String>) -> Self {
-        ApiError { status, message: message.into() }
+        ApiError {
+            status,
+            message: message.into(),
+        }
     }
     pub fn message(&self) -> &str {
         &self.message
@@ -111,7 +131,10 @@ impl From<Error> for ApiError {
             Error::Internal(detail) => {
                 // El detalle va al registro, no a la pantalla: puede incluir rutas del PC.
                 tracing::error!("{detail}");
-                return ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Algo ha fallado y no se ha guardado. Vuelve a intentarlo.");
+                return ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Algo ha fallado y no se ha guardado. Vuelve a intentarlo.",
+                );
             }
         };
         ApiError::new(status, e.to_string())
@@ -120,7 +143,11 @@ impl From<Error> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, Json(serde_json::json!({ "error": self.message }))).into_response()
+        (
+            self.status,
+            Json(serde_json::json!({ "error": self.message })),
+        )
+            .into_response()
     }
 }
 
@@ -138,7 +165,10 @@ where
             Ok(Json(v)) => Ok(Body(v)),
             Err(e) => {
                 tracing::warn!("cuerpo no válido: {}", e.status());
-                Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Los datos enviados no son válidos."))
+                Err(ApiError::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "Los datos enviados no son válidos.",
+                ))
             }
         }
     }

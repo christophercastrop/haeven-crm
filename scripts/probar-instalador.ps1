@@ -1,0 +1,127 @@
+# Instala de verdad en Windows y comprueba lo que promete la app. Solo con datos inventados y en una máquina de usar y tirar:
+# borra la carpeta de datos.
+$ErrorActionPreference = "Stop"
+if (-not $env:CI) { throw "Solo para la máquina de GitHub: borraría los datos de este PC." }
+
+$setup = (Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1).FullName
+$dir = "$env:ProgramFiles\Haeven CRM"
+$exe = "$dir\haeven-crm.exe"
+$data = "$env:LOCALAPPDATA\Haeven CRM"
+$api = "http://127.0.0.1:4600/api"
+New-Item -ItemType Directory -Force prueba | Out-Null
+$script:bad = 0
+
+function Check($name, $ok, $extra = "") {
+  if ($ok) { Write-Host "OK   $name" } else { $script:bad++; Write-Host "MAL  $name $extra" }
+}
+function Install { $p = Start-Process $setup "/S" -Wait -PassThru; Check "instalar termina bien" ($p.ExitCode -eq 0) $p.ExitCode }
+function Launch($arg) {
+  if ($arg) { Start-Process $exe $arg } else { Start-Process $exe }
+  foreach ($i in 1..60) { try { return Invoke-RestMethod "$api/auth/start" -TimeoutSec 2 } catch { Start-Sleep -Milliseconds 500 } }
+  Get-Content "$data\registro.log" -ErrorAction SilentlyContinue | Write-Host
+  throw "La app no responde"
+}
+function Stop-App { Get-Process haeven-crm -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2 }
+function Call($method, $path, $body, $base = $api) {
+  $a = @{ Method = $method; Uri = "$base$path"; Headers = @{ "x-haeven" = "1" }; ContentType = "application/json"; TimeoutSec = 60 }
+  if ($body) { $a.Body = ($body | ConvertTo-Json -Depth 5) }
+  if ($script:web) { $a.WebSession = $script:web }
+  Invoke-RestMethod @a
+}
+function Status($url) { (Invoke-WebRequest $url -SkipHttpErrorCheck -TimeoutSec 5).StatusCode }
+function Enter-App {
+  $script:web = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+  Call POST "/auth/login" @{ userId = 1; pin = "482915" } | Out-Null
+}
+function Run-Entry { foreach ($h in "HKCU:", "HKLM:") { (Get-ItemProperty "$h\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue)."Haeven CRM" } }
+function Rule($n) { Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue }
+
+# --- Instalar
+Install
+Check "programa en su sitio" (Test-Path $exe)
+$r = Rule "Haeven CRM"
+Check "firewall: una regla, solo red privada" (@($r).Count -eq 1 -and "$($r.Profile)" -eq "Private" -and "$($r.Action)" -eq "Allow") "$($r.Profile) $($r.Action)"
+Check "firewall: solo esta red" ("$(($r | Get-NetFirewallAddressFilter).RemoteAddress)" -eq "LocalSubnet")
+Check "firewall: solo su puerto" ("$(($r | Get-NetFirewallPortFilter).LocalPort)" -eq "4600")
+Check "firewall: solo este programa" (($r | Get-NetFirewallApplicationFilter).Program -eq $exe)
+Check "firewall: red pública bloqueada" ("$((Rule 'Haeven CRM (red publica)').Action)" -eq "Block")
+
+# --- Primer arranque
+Check "arranca sin configurar" (Launch).needsSetup
+Check "sirve las pantallas" ((Invoke-WebRequest "http://127.0.0.1:4600/").Content -match "<div id=.root.")
+Start-Sleep 6
+Check "ventana abierta" ((Get-Process haeven-crm).MainWindowTitle -eq "Haeven CRM") (Get-Process haeven-crm).MainWindowTitle
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+try {
+  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+  $img = [System.Drawing.Bitmap]::new($b.Width, $b.Height)
+  [System.Drawing.Graphics]::FromImage($img).CopyFromScreen(0, 0, 0, 0, $img.Size)
+  $img.Save("$PWD\prueba\ventana.png")
+} catch { Write-Host "Sin captura: $_" }
+$run = Run-Entry
+Check "arranca con Windows, en la bandeja" ($run -eq "`"$exe`" --oculta") $run
+
+$script:web = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+Call POST "/auth/setup" @{ name = "Prueba"; pin = "482915" } | Out-Null
+$phrase = (Call POST "/backup/passphrase").passphrase
+Check "frase en el Administrador de credenciales" ((cmdkey /list | Out-String) -match "Haeven CRM")
+Check "frase en ningún archivo" (-not (Get-ChildItem $data -Recurse -File -Filter *.txt) -and -not (Select-String -Path "$data\registro.log" -SimpleMatch $phrase))
+$client = (Call POST "/clients" @{ client = @{ firstName = "Inventado" } }).id
+Check "copia" ((Call POST "/backup").count -eq 1)
+Check "la copia se puede restaurar" ((Call POST "/backup/check").clients -eq 1)
+
+# --- Móvil: se llama por la dirección de red del PC, así que no llega como el propio PC
+$links = (Call GET "/device").links
+Check "enseña una dirección" ($links.Count -ge 1)
+$lan = $links[0].url
+Check "móvil apagado de serie" ((Status "$lan/api/auth/start") -eq 403)
+Call PUT "/device" @{ lan = $true } | Out-Null
+Check "móvil encendido" ((Status "$lan/api/auth/start") -eq 200)
+Check "arranque se puede quitar" (-not (Call PUT "/device" @{ autostart = $false }).desktop.autostart -and -not (Run-Entry))
+Call PUT "/device" @{ autostart = $true } | Out-Null
+
+# --- Abrirla dos veces
+Start-Process $exe; Start-Sleep 5
+Check "segunda apertura no duplica" (@(Get-Process haeven-crm).Count -eq 1) @(Get-Process haeven-crm).Count
+
+# --- Actualizar con la app abierta
+Install
+Launch | Out-Null
+Enter-App
+Check "actualizar conserva los datos" ((Call GET "/clients/$client").client.firstName -eq "Inventado")
+Check "actualizar no duplica reglas" (@(Rule "Haeven CRM").Count -eq 1)
+Check "la frase sigue" ((Call POST "/backup/passphrase").passphrase -eq $phrase)
+
+# --- Puerto ocupado: no debe abrir la ventana contra otro programa
+Stop-App
+$other = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 4600); $other.Start()
+Start-Process $exe; Start-Sleep 6
+Check "puerto ocupado: lo explica" ((Get-Content "$data\registro.log" -Raw) -match "puerto 4600")
+Stop-App; $other.Stop()
+
+# --- PC nuevo: sin datos ni frase guardada, solo el archivo y el papel
+$copy = (Get-ChildItem "$data\copias\*.hvbk" | Select-Object -First 1).FullName
+Copy-Item $copy "$env:RUNNER_TEMP\copia.hvbk"
+Remove-Item $data -Recurse -Force
+cmdkey /list | Select-String "Haeven CRM" | ForEach-Object { cmdkey "/delete:$(($_.Line -split 'target=|: ', 2)[-1].Trim() -replace '^.*target=', '')" } | Out-Null
+$start = Launch "--oculta"
+Check "PC nuevo empieza vacío" $start.needsSetup
+Start-Sleep 4
+Check "con --oculta no enseña la ventana" ((Get-Process haeven-crm).MainWindowTitle -eq "") (Get-Process haeven-crm).MainWindowTitle
+$out = curl.exe -s -H "x-haeven: 1" --form-string "phrase=$phrase" -F "file=@$env:RUNNER_TEMP\copia.hvbk" "$api/backup/recover"
+Check "recuperar la copia" (($out | ConvertFrom-Json).clients -eq 1) $out
+Enter-App
+Check "cliente recuperado" ((Call GET "/clients/$client").client.firstName -eq "Inventado")
+Check "tras recuperar, móvil apagado" ((Status "$lan/api/auth/start") -eq 403)
+
+# --- Desinstalar
+Stop-App
+Start-Process "$dir\uninstall.exe" "/S" -Wait
+foreach ($i in 1..30) { if (Test-Path $exe) { Start-Sleep 1 } }
+Check "programa quitado" (-not (Test-Path $exe))
+Check "firewall limpio" (-not (Rule "Haeven CRM") -and -not (Rule "Haeven CRM (red publica)"))
+Check "no queda arranque con Windows" (-not (Run-Entry)) (Run-Entry)
+Check "los datos de clientes siguen" (Test-Path "$data\haeven.db")
+
+if ($script:bad) { throw "$($script:bad) comprobaciones han fallado" }
+Write-Host "TODO OK"

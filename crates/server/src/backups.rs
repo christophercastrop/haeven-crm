@@ -5,7 +5,9 @@ use axum::Json;
 use axum::extract::State;
 use axum::extract::multipart::Multipart;
 use axum::http::StatusCode;
-use haeven_core::backup::{RestoreReport, backup_time, check_backup, generate_passphrase, list_backups};
+use haeven_core::backup::{
+    RestoreReport, backup_time, check_backup, generate_passphrase, list_backups,
+};
 use haeven_core::{Error, Result, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -53,13 +55,15 @@ async fn run(app: &App) -> std::result::Result<(), ApiError> {
     let _one = app.backup_lock.lock().await;
     let a = app.clone();
     let result = async {
-        let phrase = blocking(move || a.config.secrets.passphrase()?.ok_or_else(no_passphrase)).await?;
+        let phrase =
+            blocking(move || a.config.secrets.passphrase()?.ok_or_else(no_passphrase)).await?;
         // La instantánea bloquea los datos un momento; cifrar y verificar ya no.
         let (snap, dir) = app.with(|s| Ok((s.snapshot()?, folder(s)?.0))).await?;
         blocking(move || snap.write(&dir, &phrase)).await
     }
     .await;
-    *app.backup_error.lock().unwrap_or_else(|e| e.into_inner()) = result.as_ref().err().map(|e| e.message().to_owned());
+    *app.backup_error.lock().unwrap_or_else(|e| e.into_inner()) =
+        result.as_ref().err().map(|e| e.message().to_owned());
     result.map(|_| ())
 }
 
@@ -70,11 +74,16 @@ pub fn spawn_daily(app: App) {
             let a = app.clone();
             let due = app
                 .with(move |s| {
-                    let last = list_backups(&folder(s)?.0)?.last().and_then(|p| backup_time(p));
-                    Ok(a.config.secrets.passphrase()?.is_some() && last.is_none_or(|t| s.now() - t > chrono::Duration::hours(24)))
+                    let last = list_backups(&folder(s)?.0)?
+                        .last()
+                        .and_then(|p| backup_time(p));
+                    Ok(a.config.secrets.passphrase()?.is_some()
+                        && last.is_none_or(|t| s.now() - t > chrono::Duration::hours(24)))
                 })
                 .await;
-            if due.unwrap_or(false) && let Err(e) = run(&app).await {
+            if due.unwrap_or(false)
+                && let Err(e) = run(&app).await
+            {
                 tracing::error!("copia diaria: {}", e.message());
             }
             tokio::time::sleep(Duration::from_secs(30 * 60)).await;
@@ -82,7 +91,10 @@ pub fn spawn_daily(app: App) {
     });
 }
 
-pub(crate) async fn status(State(app): State<App>, Auth(actor): Auth) -> std::result::Result<Json<Value>, ApiError> {
+pub(crate) async fn status(
+    State(app): State<App>,
+    Auth(actor): Auth,
+) -> std::result::Result<Json<Value>, ApiError> {
     let a = app.clone();
     let mut v = app
         .with(move |s| {
@@ -103,7 +115,10 @@ pub(crate) async fn status(State(app): State<App>, Auth(actor): Auth) -> std::re
     Ok(Json(v))
 }
 
-pub(crate) async fn run_now(State(app): State<App>, Auth(actor): Auth) -> std::result::Result<Json<Value>, ApiError> {
+pub(crate) async fn run_now(
+    State(app): State<App>,
+    Auth(actor): Auth,
+) -> std::result::Result<Json<Value>, ApiError> {
     let a = actor.clone();
     app.with(move |s| s.require_owner(&a)).await?;
     run(&app).await?;
@@ -111,7 +126,10 @@ pub(crate) async fn run_now(State(app): State<App>, Auth(actor): Auth) -> std::r
 }
 
 /// Restaura la última copia en una carpeta temporal y cuenta lo que hay dentro.
-pub(crate) async fn check(State(app): State<App>, Auth(actor): Auth) -> std::result::Result<Json<RestoreReport>, ApiError> {
+pub(crate) async fn check(
+    State(app): State<App>,
+    Auth(actor): Auth,
+) -> std::result::Result<Json<RestoreReport>, ApiError> {
     let (dir, scratch) = app
         .with(move |s| {
             s.require_owner(&actor)?;
@@ -122,7 +140,9 @@ pub(crate) async fn check(State(app): State<App>, Auth(actor): Auth) -> std::res
     let a = app.clone();
     let report = blocking(move || {
         let phrase = a.config.secrets.passphrase()?.ok_or_else(no_passphrase)?;
-        let last = list_backups(&dir)?.pop().ok_or(Error::NotFound("Todavía no hay ninguna copia."))?;
+        let last = list_backups(&dir)?
+            .pop()
+            .ok_or(Error::NotFound("Todavía no hay ninguna copia."))?;
         check_backup(&last, &phrase, &scratch)
     })
     .await?;
@@ -130,7 +150,11 @@ pub(crate) async fn check(State(app): State<App>, Auth(actor): Auth) -> std::res
 }
 
 /// Devuelve la frase para apuntarla en papel; la crea si no existe. Solo en la pantalla del PC.
-pub(crate) async fn passphrase(State(app): State<App>, _: FromPc, Auth(actor): Auth) -> std::result::Result<Json<Value>, ApiError> {
+pub(crate) async fn passphrase(
+    State(app): State<App>,
+    _: FromPc,
+    Auth(actor): Auth,
+) -> std::result::Result<Json<Value>, ApiError> {
     let a = app.clone();
     let phrase = app
         .with(move |s| {
@@ -148,10 +172,25 @@ pub(crate) async fn passphrase(State(app): State<App>, _: FromPc, Auth(actor): A
 
 /// Primera configuración en un PC nuevo a partir de una copia. Sin sesión, porque todavía no hay usuarios:
 /// por eso exige estar en el PC y que la app esté vacía.
-pub(crate) async fn recover(State(app): State<App>, _: FromPc, mut form: Multipart) -> std::result::Result<Json<RestoreReport>, ApiError> {
-    let bad = |_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "No se ha podido leer el archivo. Vuelve a elegirlo.");
+pub(crate) async fn recover(
+    State(app): State<App>,
+    _: FromPc,
+    mut form: Multipart,
+) -> std::result::Result<Json<RestoreReport>, ApiError> {
+    let bad = |_| {
+        ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "No se ha podido leer el archivo. Vuelve a elegirlo.",
+        )
+    };
     let dir = app
-        .with(|s| if s.needs_setup()? { Ok(s.data_dir().to_owned()) } else { Err(Error::Conflict("La app ya está configurada.".into())) })
+        .with(|s| {
+            if s.needs_setup()? {
+                Ok(s.data_dir().to_owned())
+            } else {
+                Err(Error::Conflict("La app ya está configurada.".into()))
+            }
+        })
         .await?;
     let mut phrase = String::new();
     let mut file = None;
@@ -160,7 +199,10 @@ pub(crate) async fn recover(State(app): State<App>, _: FromPc, mut form: Multipa
             Some("phrase") => phrase = part.text().await.map_err(bad)?,
             Some("file") => {
                 // Una copia con fotos puede ocupar gigas: va directa al disco. Sigue cifrada y se borra sola.
-                let tmp = tempfile::Builder::new().prefix("subida-").tempfile_in(&dir).map_err(Error::from)?;
+                let tmp = tempfile::Builder::new()
+                    .prefix("subida-")
+                    .tempfile_in(&dir)
+                    .map_err(Error::from)?;
                 let mut out = tokio::fs::File::from_std(tmp.reopen().map_err(Error::from)?);
                 while let Some(c) = part.chunk().await.map_err(bad)? {
                     out.write_all(&c).await.map_err(Error::from)?;
@@ -171,12 +213,19 @@ pub(crate) async fn recover(State(app): State<App>, _: FromPc, mut form: Multipa
             _ => {}
         }
     }
-    let file = file.ok_or_else(|| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Elige el archivo de la copia."))?;
+    let file = file.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Elige el archivo de la copia.",
+        )
+    })?;
     let a = app.clone();
     let report = app
         .with(move |s| {
             let clean = phrase.trim().to_lowercase();
-            let r = s.recover(file.path(), &clean, || a.config.secrets.set_passphrase(&clean))?;
+            let r = s.recover(file.path(), &clean, || {
+                a.config.secrets.set_passphrase(&clean)
+            })?;
             // La red de este PC puede ser otra: el responsable decide de nuevo si abre la app al móvil.
             a.lan.store(false, std::sync::atomic::Ordering::Relaxed);
             Ok(r)
@@ -202,9 +251,12 @@ pub(crate) async fn set_folder(
         s.require_owner(&a)?;
         let dir = PathBuf::from(b.path.trim());
         if !dir.is_absolute() || !dir.is_dir() {
-            return Err(Error::invalid("Esa carpeta no existe. Escribe la ruta completa, por ejemplo E:\\Copias."));
+            return Err(Error::invalid(
+                "Esa carpeta no existe. Escribe la ruta completa, por ejemplo E:\\Copias.",
+            ));
         }
-        tempfile::tempfile_in(&dir).map_err(|_| Error::invalid("No se puede escribir en esa carpeta."))?;
+        tempfile::tempfile_in(&dir)
+            .map_err(|_| Error::invalid("No se puede escribir en esa carpeta."))?;
         s.set_setting(FOLDER, &dir.to_string_lossy())
     })
     .await?;

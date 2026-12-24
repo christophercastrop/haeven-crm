@@ -26,7 +26,9 @@ pub(crate) fn iso(t: DateTime<Utc>) -> String {
 }
 
 pub(crate) fn parse_iso(s: &str) -> Result<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(s).map(|d| d.with_timezone(&Utc)).map_err(|_| Error::invalid("La fecha no es válida."))
+    DateTime::parse_from_rfc3339(s)
+        .map(|d| d.with_timezone(&Utc))
+        .map_err(|_| Error::invalid("La fecha no es válida."))
 }
 
 impl Store {
@@ -43,7 +45,12 @@ impl Store {
         conn.pragma_update(None, "secure_delete", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&mut conn, data_dir)?;
-        let store = Store { conn, data_dir: data_dir.to_owned(), tz: chrono_tz::Europe::Madrid, clock };
+        let store = Store {
+            conn,
+            data_dir: data_dir.to_owned(),
+            tz: chrono_tz::Europe::Madrid,
+            clock,
+        };
         store.sweep_orphan_photos()?;
         Ok(store)
     }
@@ -67,18 +74,29 @@ impl Store {
     /// Inicio y fin (excluido) de un día local, en UTC. Los días de cambio de hora duran 23 o 25 horas.
     pub(crate) fn day_range(&self, day: NaiveDate) -> Result<(String, String)> {
         let start = |d: NaiveDate| -> Result<DateTime<Utc>> {
-            let midnight = d.and_hms_opt(0, 0, 0).ok_or_else(|| Error::invalid("La fecha no es válida."))?;
+            let midnight = d
+                .and_hms_opt(0, 0, 0)
+                .ok_or_else(|| Error::invalid("La fecha no es válida."))?;
             match self.tz.from_local_datetime(&midnight) {
                 LocalResult::Single(t) | LocalResult::Ambiguous(t, _) => Ok(t.with_timezone(&Utc)),
-                LocalResult::None => Ok((self.tz.from_utc_datetime(&midnight) + Duration::hours(1)).with_timezone(&Utc)),
+                LocalResult::None => Ok((self.tz.from_utc_datetime(&midnight)
+                    + Duration::hours(1))
+                .with_timezone(&Utc)),
             }
         };
-        let next = day.succ_opt().ok_or_else(|| Error::invalid("La fecha no es válida."))?;
+        let next = day
+            .succ_opt()
+            .ok_or_else(|| Error::invalid("La fecha no es válida."))?;
         Ok((iso(start(day)?), iso(start(next)?)))
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
-        Ok(self.conn.query_row("SELECT value FROM settings WHERE key = ?", [key], |r| r.get(0)).optional()?)
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?", [key], |r| {
+                r.get(0)
+            })
+            .optional()?)
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
@@ -90,7 +108,14 @@ impl Store {
     }
 }
 
-pub(crate) fn audit(conn: &Connection, now: &str, user: Option<i64>, action: &str, entity: &str, id: Option<i64>) -> Result<()> {
+pub(crate) fn audit(
+    conn: &Connection,
+    now: &str,
+    user: Option<i64>,
+    action: &str,
+    entity: &str,
+    id: Option<i64>,
+) -> Result<()> {
     conn.execute(
         "INSERT INTO audit_log (user_id, action, entity, entity_id, at) VALUES (?,?,?,?,?)",
         params![user, action, entity, id, now],
@@ -99,7 +124,8 @@ pub(crate) fn audit(conn: &Connection, now: &str, user: Option<i64>, action: &st
 }
 
 fn migrate(conn: &mut Connection, data_dir: &Path) -> Result<()> {
-    let current: usize = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? as usize;
+    let current: usize =
+        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? as usize;
     if current > MIGRATIONS.len() {
         return Err(Error::Internal(format!(
             "los datos son de una versión más nueva (v{current}) que esta app (v{}). Actualiza la app.",

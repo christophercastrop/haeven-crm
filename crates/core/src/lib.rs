@@ -31,7 +31,13 @@ impl Store {
             "SELECT a.at, u.name, a.action, a.entity, a.entity_id FROM audit_log a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 300",
         )?;
         let rows = st.query_map([], |r| {
-            Ok(AuditRow { at: r.get(0)?, user: r.get(1)?, action: r.get(2)?, entity: r.get(3)?, entity_id: r.get(4)? })
+            Ok(AuditRow {
+                at: r.get(0)?,
+                user: r.get(1)?,
+                action: r.get(2)?,
+                entity: r.get(3)?,
+                entity_id: r.get(4)?,
+            })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

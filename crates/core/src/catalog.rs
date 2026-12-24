@@ -19,7 +19,17 @@ pub const TRAITS: &[TraitDef] = &[
         key: "bebida",
         label: "Qué le ofreces de beber",
         multi: false,
-        options: &["Café solo", "Café con leche", "Cortado", "Té", "Agua", "Agua con gas", "Cerveza", "Refresco", "Nada"],
+        options: &[
+            "Café solo",
+            "Café con leche",
+            "Cortado",
+            "Té",
+            "Agua",
+            "Agua con gas",
+            "Cerveza",
+            "Refresco",
+            "Nada",
+        ],
         free_text: true,
     },
     TraitDef {
@@ -29,38 +39,87 @@ pub const TRAITS: &[TraitDef] = &[
         options: &["Le gusta hablar", "Prefiere silencio", "Según el día"],
         free_text: false,
     },
-    TraitDef { key: "profesion", label: "A qué se dedica", multi: false, options: &[], free_text: true },
+    TraitDef {
+        key: "profesion",
+        label: "A qué se dedica",
+        multi: false,
+        options: &[],
+        free_text: true,
+    },
     TraitDef {
         key: "aficiones",
         label: "Aficiones",
         multi: true,
         options: &[
-            "Fútbol", "Gimnasio", "Running", "Ciclismo", "Pádel", "Pesca", "Motor", "Videojuegos", "Cine y series", "Viajes",
-            "Cocina", "Lectura",
+            "Fútbol",
+            "Gimnasio",
+            "Running",
+            "Ciclismo",
+            "Pádel",
+            "Pesca",
+            "Motor",
+            "Videojuegos",
+            "Cine y series",
+            "Viajes",
+            "Cocina",
+            "Lectura",
         ],
         free_text: true,
     },
-    TraitDef { key: "equipo", label: "Equipo", multi: false, options: &["Barça", "Real Madrid", "Atlético", "Valencia"], free_text: true },
+    TraitDef {
+        key: "equipo",
+        label: "Equipo",
+        multi: false,
+        options: &["Barça", "Real Madrid", "Atlético", "Valencia"],
+        free_text: true,
+    },
     TraitDef {
         key: "musica",
         label: "Música",
         multi: true,
-        options: &["Reggaeton", "Rap / Hip-hop", "Pop", "Rock", "Electrónica", "Flamenco"],
+        options: &[
+            "Reggaeton",
+            "Rap / Hip-hop",
+            "Pop",
+            "Rock",
+            "Electrónica",
+            "Flamenco",
+        ],
         free_text: true,
     },
-    TraitDef { key: "familia", label: "Familia", multi: true, options: &["Tiene pareja", "Tiene hijos", "Tiene mascota"], free_text: false },
+    TraitDef {
+        key: "familia",
+        label: "Familia",
+        multi: true,
+        options: &["Tiene pareja", "Tiene hijos", "Tiene mascota"],
+        free_text: false,
+    },
     TraitDef {
         key: "ambiente",
         label: "Detalles del servicio",
         multi: true,
-        options: &["Toalla caliente", "Agua templada", "Agua fría", "Masaje al lavar", "Sin colonia al final"],
+        options: &[
+            "Toalla caliente",
+            "Agua templada",
+            "Agua fría",
+            "Masaje al lavar",
+            "Sin colonia al final",
+        ],
         free_text: true,
     },
     TraitDef {
         key: "estilo",
         label: "Estilo habitual",
         multi: true,
-        options: &["Degradado bajo", "Degradado medio", "Degradado alto", "Tijera", "Clásico", "Barba perfilada", "Barba larga"],
+        options: &[
+            "Degradado bajo",
+            "Degradado medio",
+            "Degradado alto",
+            "Tijera",
+            "Clásico",
+            "Barba perfilada",
+            "Barba larga",
+        ],
         free_text: true,
     },
     TraitDef {
@@ -68,22 +127,56 @@ pub const TRAITS: &[TraitDef] = &[
         label: "Perfumes que le gustan",
         multi: true,
         options: &[
-            "Árabe", "Amaderado", "Dulce", "Cítrico", "Fresco", "Especiado", "Oud", "Ámbar", "Floral", "Acuático", "Gourmand",
+            "Árabe",
+            "Amaderado",
+            "Dulce",
+            "Cítrico",
+            "Fresco",
+            "Especiado",
+            "Oud",
+            "Ámbar",
+            "Floral",
+            "Acuático",
+            "Gourmand",
             "Almizclado",
         ],
         free_text: false,
     },
-    TraitDef { key: "precaucion", label: "Aviso", multi: false, options: &["Consultar antes del servicio"], free_text: false },
+    TraitDef {
+        key: "precaucion",
+        label: "Aviso",
+        multi: false,
+        options: &["Consultar antes del servicio"],
+        free_text: false,
+    },
 ];
 
-const fn choice(key: &'static str, label: &'static str, options: &'static [&'static str]) -> TraitDef {
-    TraitDef { key, label, multi: false, options, free_text: false }
+const fn choice(
+    key: &'static str,
+    label: &'static str,
+    options: &'static [&'static str],
+) -> TraitDef {
+    TraitDef {
+        key,
+        label,
+        multi: false,
+        options,
+        free_text: false,
+    }
 }
 
 /// Cómo se hizo el corte, para que otro barbero pueda repetirlo. Cambiar esta lista no altera lo guardado.
 pub const RECIPE: &[TraitDef] = &[
-    choice("lados", "Lados", &["0", "0,5", "1", "1,5", "2", "3", "4", "Tijera"]),
-    choice("degradado", "Degradado", &["Sin degradado", "Bajo", "Medio", "Alto"]),
+    choice(
+        "lados",
+        "Lados",
+        &["0", "0,5", "1", "1,5", "2", "3", "4", "Tijera"],
+    ),
+    choice(
+        "degradado",
+        "Degradado",
+        &["Sin degradado", "Bajo", "Medio", "Alto"],
+    ),
     choice("arriba", "Arriba", &["Máquina", "Tijera", "Solo repasar"]),
     choice("nuca", "Nuca", &["Recta", "Redonda", "Difuminada"]),
     choice("barba", "Barba", &["Perfilada", "Rebajada", "A navaja"]),
@@ -145,5 +238,6 @@ fn one() -> i64 {
 
 /// Catálogo genérico para probar la app. El de cada barbería se importa y no va en el repositorio.
 pub fn example_catalog() -> Vec<ServiceInput> {
-    serde_json::from_str(include_str!("../../../catalogo.ejemplo.json")).expect("catálogo de ejemplo válido")
+    serde_json::from_str(include_str!("../../../catalogo.ejemplo.json"))
+        .expect("catálogo de ejemplo válido")
 }

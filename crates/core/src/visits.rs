@@ -160,7 +160,14 @@ fn cents(eur: f64) -> Result<i64> {
     Ok((eur * 100.0).round() as i64)
 }
 
-fn read_visits(conn: &Connection, client_id: i64, actor: &Actor, filter: &str, limit: i64, now: DateTime<Utc>) -> Result<Vec<Visit>> {
+fn read_visits(
+    conn: &Connection,
+    client_id: i64,
+    actor: &Actor,
+    filter: &str,
+    limit: i64,
+    now: DateTime<Utc>,
+) -> Result<Vec<Visit>> {
     let mut st = conn.prepare(&format!(
         "SELECT v.id, v.visited_at, u.name, v.payment_method, v.total_cents, v.cut_notes, v.next_topic, v.barber_id,
                 v.recipe, v.created_by, v.created_at, v.edited_by
@@ -179,9 +186,21 @@ fn read_visits(conn: &Connection, client_id: i64, actor: &Actor, filter: &str, l
         out.push(Visit {
             id,
             barber_id,
-            can_edit: can_edit(actor, barber_id, r.get(9)?, &r.get::<_, String>(10)?, edited_by, now)?,
+            can_edit: can_edit(
+                actor,
+                barber_id,
+                r.get(9)?,
+                &r.get::<_, String>(10)?,
+                edited_by,
+                now,
+            )?,
             edited: edited_by.is_some(),
-            recipe: r.get::<_, Option<String>>(8)?.map(|j| serde_json::from_str(&j)).transpose().map_err(Error::internal)?.unwrap_or_default(),
+            recipe: r
+                .get::<_, Option<String>>(8)?
+                .map(|j| serde_json::from_str(&j))
+                .transpose()
+                .map_err(Error::internal)?
+                .unwrap_or_default(),
             visited_at: r.get(1)?,
             barber_name: r.get(2)?,
             payment_method: if money { Some(r.get(3)?) } else { None },
@@ -203,18 +222,36 @@ fn read_visits(conn: &Connection, client_id: i64, actor: &Actor, filter: &str, l
     Ok(out)
 }
 
-pub(crate) fn visits_of(conn: &Connection, client_id: i64, actor: &Actor, limit: i64, now: DateTime<Utc>) -> Result<Vec<Visit>> {
+pub(crate) fn visits_of(
+    conn: &Connection,
+    client_id: i64,
+    actor: &Actor,
+    limit: i64,
+    now: DateTime<Utc>,
+) -> Result<Vec<Visit>> {
     read_visits(conn, client_id, actor, "", limit, now)
 }
 
-pub(crate) fn last_cut_of(conn: &Connection, client_id: i64, actor: &Actor, now: DateTime<Utc>) -> Result<Option<Visit>> {
+pub(crate) fn last_cut_of(
+    conn: &Connection,
+    client_id: i64,
+    actor: &Actor,
+    now: DateTime<Utc>,
+) -> Result<Option<Visit>> {
     let filter = "AND EXISTS (SELECT 1 FROM visit_services x JOIN services s ON s.id = x.service_id WHERE x.visit_id = v.id AND s.kind <> 'other')";
     Ok(read_visits(conn, client_id, actor, filter, 1, now)?.pop())
 }
 
 /// El responsable corrige cualquiera. Un barbero, solo la que registró él a su nombre, durante 24 h y mientras
 /// el responsable no la haya corregido.
-fn can_edit(actor: &Actor, barber_id: i64, created_by: i64, created_at: &str, edited_by: Option<i64>, now: DateTime<Utc>) -> Result<bool> {
+fn can_edit(
+    actor: &Actor,
+    barber_id: i64,
+    created_by: i64,
+    created_at: &str,
+    edited_by: Option<i64>,
+    now: DateTime<Utc>,
+) -> Result<bool> {
     Ok(actor.is_owner()
         || (barber_id == actor.id
             && created_by == actor.id
@@ -262,17 +299,25 @@ impl Store {
     pub fn import_services(&mut self, actor: &Actor, list: &[ServiceInput]) -> Result<usize> {
         actor.require_owner()?;
         if list.is_empty() || list.len() > 500 {
-            return Err(Error::invalid("El catálogo debe tener entre 1 y 500 servicios."));
+            return Err(Error::invalid(
+                "El catálogo debe tener entre 1 y 500 servicios.",
+            ));
         }
         let now = self.now_iso();
         let tx = self.conn.transaction()?;
         for s in list {
             let (cat, name) = (s.category.trim(), s.name.trim());
-            if cat.is_empty() || name.is_empty() || cat.chars().count() > 60 || name.chars().count() > 80 {
+            if cat.is_empty()
+                || name.is_empty()
+                || cat.chars().count() > 60
+                || name.chars().count() > 80
+            {
                 return Err(Error::invalid("Cada servicio necesita categoría y nombre."));
             }
             if s.sessions < 1 || s.duration_min.is_some_and(|m| !(0..=600).contains(&m)) {
-                return Err(Error::Invalid(format!("Revisa la duración o las sesiones de «{name}».")));
+                return Err(Error::Invalid(format!(
+                    "Revisa la duración o las sesiones de «{name}»."
+                )));
             }
             tx.execute(
                 "INSERT INTO services (category, name, duration_min, price_cents, sessions, kind) VALUES (?1,?2,?3,?4,?5,coalesce(?6,'other'))
@@ -281,7 +326,14 @@ impl Store {
                 params![cat, name, s.duration_min, cents(s.price_eur)?, s.sessions, s.kind.map(ServiceKind::as_str)],
             )?;
         }
-        audit(&tx, &now, Some(actor.id), "services_import", "service", None)?;
+        audit(
+            &tx,
+            &now,
+            Some(actor.id),
+            "services_import",
+            "service",
+            None,
+        )?;
         tx.commit()?;
         Ok(list.len())
     }
@@ -296,7 +348,14 @@ impl Store {
         if n == 0 {
             return Err(Error::NotFound("No se encuentra ese servicio."));
         }
-        audit(&self.conn, &self.now_iso(), Some(actor.id), "service_update", "service", Some(id))
+        audit(
+            &self.conn,
+            &self.now_iso(),
+            Some(actor.id),
+            "service_update",
+            "service",
+            Some(id),
+        )
     }
 
     // ---- Agenda ----
@@ -310,12 +369,22 @@ impl Store {
              WHERE a.status = 'booked' AND a.starts_at > ? AND a.starts_at <= ? ORDER BY a.starts_at, a.id",
         )?;
         let rows = st
-            .query_map([iso(now), iso(now + Duration::minutes(minutes))], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map([iso(now), iso(now + Duration::minutes(minutes))], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
             .collect::<rusqlite::Result<Vec<(i64, String, String)>>>()?;
         rows.into_iter()
             .map(|(id, starts_at, name)| {
-                let time = parse_iso(&starts_at)?.with_timezone(&self.tz).format("%H:%M").to_string();
-                Ok(SoonAppointment { id, starts_at, time, name })
+                let time = parse_iso(&starts_at)?
+                    .with_timezone(&self.tz)
+                    .format("%H:%M")
+                    .to_string();
+                Ok(SoonAppointment {
+                    id,
+                    starts_at,
+                    time,
+                    name,
+                })
             })
             .collect()
     }
@@ -368,12 +437,22 @@ impl Store {
         // Con citas futuras un barbero podría renovarse el acceso indefinidamente.
         let (from, to) = self.day_range(self.today())?;
         if !actor.is_owner() && !(from <= starts && starts < to) {
-            return Err(Error::Forbidden("Solo puedes apuntar citas de hoy. Las demás las crea el responsable.".into()));
+            return Err(Error::Forbidden(
+                "Solo puedes apuntar citas de hoy. Las demás las crea el responsable.".into(),
+            ));
         }
-        let barber = if actor.is_owner() { input.barber_id.unwrap_or(actor.id) } else { actor.id };
+        let barber = if actor.is_owner() {
+            input.barber_id.unwrap_or(actor.id)
+        } else {
+            actor.id
+        };
         self.check_barber(barber)?;
         if let Some(s) = input.service_id {
-            let ok: bool = self.conn.query_row("SELECT EXISTS (SELECT 1 FROM services WHERE id = ? AND active = 1)", [s], |r| r.get(0))?;
+            let ok: bool = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM services WHERE id = ? AND active = 1)",
+                [s],
+                |r| r.get(0),
+            )?;
             if !ok {
                 return Err(Error::invalid("Ese servicio ya no está disponible."));
             }
@@ -385,15 +464,31 @@ impl Store {
             params![input.client_id, barber, input.service_id, starts, actor.id, now],
         )?;
         let id = tx.last_insert_rowid();
-        audit(&tx, &now, Some(actor.id), "appointment_create", "appointment", Some(id))?;
+        audit(
+            &tx,
+            &now,
+            Some(actor.id),
+            "appointment_create",
+            "appointment",
+            Some(id),
+        )?;
         tx.commit()?;
         Ok(id)
     }
 
-    pub fn set_appointment_status(&mut self, actor: &Actor, id: i64, status: AppointmentStatus) -> Result<()> {
+    pub fn set_appointment_status(
+        &mut self,
+        actor: &Actor,
+        id: i64,
+        status: AppointmentStatus,
+    ) -> Result<()> {
         let (client, current): (Option<i64>, String) = self
             .conn
-            .query_row("SELECT client_id, status FROM appointments WHERE id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(
+                "SELECT client_id, status FROM appointments WHERE id = ?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?
             .ok_or(NO_APPOINTMENT)?;
         match client {
@@ -403,7 +498,9 @@ impl Store {
             None => actor.require_owner()?,
         }
         if current == "done" {
-            return Err(Error::Conflict("Esa cita ya tiene la visita guardada.".into()));
+            return Err(Error::Conflict(
+                "Esa cita ya tiene la visita guardada.".into(),
+            ));
         }
         // Reabrir una cita cancelada de otro día u hoy devuelve acceso a la ficha: solo el responsable.
         if current == "cancelled" {
@@ -414,34 +511,67 @@ impl Store {
             AppointmentStatus::Cancelled => "cancelled",
             AppointmentStatus::NoShow => "no_show",
         };
-        self.conn.execute("UPDATE appointments SET status = ? WHERE id = ?", params![s, id])?;
-        audit(&self.conn, &self.now_iso(), Some(actor.id), &format!("appointment_{s}"), "appointment", Some(id))
+        self.conn.execute(
+            "UPDATE appointments SET status = ? WHERE id = ?",
+            params![s, id],
+        )?;
+        audit(
+            &self.conn,
+            &self.now_iso(),
+            Some(actor.id),
+            &format!("appointment_{s}"),
+            "appointment",
+            Some(id),
+        )
     }
 
     fn check_barber(&self, id: i64) -> Result<()> {
-        let ok: bool = self.conn.query_row("SELECT EXISTS (SELECT 1 FROM users WHERE id = ? AND active = 1)", [id], |r| r.get(0))?;
-        if ok { Ok(()) } else { Err(Error::invalid("Esa persona ya no está en el equipo.")) }
+        let ok: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM users WHERE id = ? AND active = 1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if ok {
+            Ok(())
+        } else {
+            Err(Error::invalid("Esa persona ya no está en el equipo."))
+        }
     }
 
     // ---- Visitas ----
 
     /// Guarda la visita, las preferencias y el estado de la cita en una sola transacción.
-    pub fn create_visit(&mut self, actor: &Actor, client_id: i64, input: &VisitInput) -> Result<i64> {
+    pub fn create_visit(
+        &mut self,
+        actor: &Actor,
+        client_id: i64,
+        input: &VisitInput,
+    ) -> Result<i64> {
         let client = self.accessible(actor, client_id)?;
         if !(8..=64).contains(&input.request_id.len()) {
             return Err(Error::invalid("Falta el identificador del guardado."));
         }
         let previous: Option<(i64, i64, i64)> = self
             .conn
-            .query_row("SELECT id, client_id, created_by FROM visits WHERE request_id = ?", [&input.request_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
+            .query_row(
+                "SELECT id, client_id, created_by FROM visits WHERE request_id = ?",
+                [&input.request_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .optional()?;
         if let Some((id, c, by)) = previous {
-            return if c == client_id && by == actor.id { Ok(id) } else { Err(Error::Conflict("Ese guardado ya se usó.".into())) };
+            return if c == client_id && by == actor.id {
+                Ok(id)
+            } else {
+                Err(Error::Conflict("Ese guardado ya se usó.".into()))
+            };
         }
 
-        let barber = if actor.is_owner() { input.barber_id.unwrap_or(actor.id) } else { actor.id };
+        let barber = if actor.is_owner() {
+            input.barber_id.unwrap_or(actor.id)
+        } else {
+            actor.id
+        };
         self.check_barber(barber)?;
         let v = self.check_visit(actor, &client, input, None, &BTreeMap::new())?;
 
@@ -450,21 +580,31 @@ impl Store {
         if let Some(a) = input.appointment_id {
             let row: Option<(Option<i64>, String, String)> = self
                 .conn
-                .query_row("SELECT client_id, status, starts_at FROM appointments WHERE id = ?", [a], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .query_row(
+                    "SELECT client_id, status, starts_at FROM appointments WHERE id = ?",
+                    [a],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
                 .optional()?;
             let (c, status, starts) = row.ok_or(NO_APPOINTMENT)?;
             if c != Some(client_id) {
                 return Err(Error::invalid("Esa cita es de otro cliente."));
             }
             match status.as_str() {
-                "done" => return Err(Error::Conflict("Esa cita ya tiene la visita guardada.".into())),
+                "done" => {
+                    return Err(Error::Conflict(
+                        "Esa cita ya tiene la visita guardada.".into(),
+                    ));
+                }
                 "cancelled" => return Err(Error::Conflict("Esa cita está cancelada.".into())),
                 _ => {}
             }
             // El responsable puede ponerse al día con citas de días anteriores: cuentan en su fecha real.
             let (today, tomorrow) = self.day_range(self.today())?;
             if starts >= tomorrow {
-                return Err(Error::invalid("Esa cita es de otro día. Ciérrala cuando llegue."));
+                return Err(Error::invalid(
+                    "Esa cita es de otro día. Ciérrala cuando llegue.",
+                ));
             }
             if actor.is_owner() && starts < today {
                 visited_at = parse_iso(&starts)?;
@@ -484,25 +624,49 @@ impl Store {
             tx.execute("UPDATE appointments SET status = 'done' WHERE id = ?", [a])?;
         }
         save_traits(&tx, &client, &input.traits)?;
-        audit(&tx, &now, Some(actor.id), "visit_create", "visit", Some(visit))?;
+        audit(
+            &tx,
+            &now,
+            Some(actor.id),
+            "visit_create",
+            "visit",
+            Some(visit),
+        )?;
         tx.commit()?;
         Ok(visit)
     }
 
     /// Reglas comunes a crear y corregir. `old_prices`: precio que ya tenía cada servicio; subir la tarifa después
     /// no debe cambiar una visita pasada.
-    fn check_visit(&self, actor: &Actor, client: &ClientRow, input: &VisitInput, old_topic: Option<&str>, old_prices: &BTreeMap<i64, i64>) -> Result<Checked> {
+    fn check_visit(
+        &self,
+        actor: &Actor,
+        client: &ClientRow,
+        input: &VisitInput,
+        old_topic: Option<&str>,
+        old_prices: &BTreeMap<i64, i64>,
+    ) -> Result<Checked> {
         let cut_notes = clean_text(&input.cut_notes, 500, "Notas del corte")?;
         let next_topic = clean_text(&input.next_topic, 200, "Tema pendiente")?;
         if next_topic.is_some() && next_topic.as_deref() != old_topic && !client.consents.profile {
-            return Err(Error::Consent("Para guardar temas personales hace falta el permiso de ficha."));
+            return Err(Error::Consent(
+                "Para guardar temas personales hace falta el permiso de ficha.",
+            ));
         }
         for (k, v) in &input.recipe {
-            if !RECIPE.iter().any(|d| d.key == k && d.options.contains(&v.as_str())) {
-                return Err(Error::invalid("Revisa cómo se ha hecho el corte: hay un valor no permitido."));
+            if !RECIPE
+                .iter()
+                .any(|d| d.key == k && d.options.contains(&v.as_str()))
+            {
+                return Err(Error::invalid(
+                    "Revisa cómo se ha hecho el corte: hay un valor no permitido.",
+                ));
             }
         }
-        let recipe = (!input.recipe.is_empty()).then(|| serde_json::to_string(&input.recipe)).transpose().map_err(Error::internal)?;
+        let recipe = (!input.recipe.is_empty())
+            .then(|| serde_json::to_string(&input.recipe))
+            .transpose()
+            .map_err(Error::internal)?;
 
         let mut ids = input.service_ids.clone();
         ids.sort_unstable();
@@ -511,20 +675,29 @@ impl Store {
             return Err(Error::invalid("Elige entre 1 y 10 servicios."));
         }
         if input.covered.keys().any(|k| !ids.contains(k)) {
-            return Err(Error::invalid("Hay un servicio incluido que no está en la visita."));
+            return Err(Error::invalid(
+                "Hay un servicio incluido que no está en la visita.",
+            ));
         }
         let mut lines = Vec::new();
         for id in ids {
             let row: Option<(i64, bool, i64)> = self
                 .conn
-                .query_row("SELECT price_cents, active, sessions FROM services WHERE id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .query_row(
+                    "SELECT price_cents, active, sessions FROM services WHERE id = ?",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
                 .optional()?;
             let old = old_prices.get(&id).copied();
-            let (price, _, sessions) =
-                row.filter(|r| r.1 || old.is_some()).ok_or_else(|| Error::invalid("Uno de los servicios ya no está disponible."))?;
+            let (price, _, sessions) = row
+                .filter(|r| r.1 || old.is_some())
+                .ok_or_else(|| Error::invalid("Uno de los servicios ya no está disponible."))?;
             let covered = input.covered.get(&id).copied();
             if covered.is_some() && sessions > 1 {
-                return Err(Error::invalid("Ese servicio es la compra de un bono. Elige la sesión suelta y márcala como sesión de bono."));
+                return Err(Error::invalid(
+                    "Ese servicio es la compra de un bono. Elige la sesión suelta y márcala como sesión de bono.",
+                ));
             }
             let covered = covered.map(|c| match c {
                 Covered::Subscription => "subscription",
@@ -533,16 +706,29 @@ impl Store {
             lines.push((id, old.unwrap_or(price), covered));
         }
         if input.total_eur.is_some() && !actor.is_owner() {
-            return Err(Error::Forbidden("Solo el responsable puede cambiar el importe.".into()));
+            return Err(Error::Forbidden(
+                "Solo el responsable puede cambiar el importe.".into(),
+            ));
         }
         let sum = lines.iter().filter(|l| l.2.is_none()).map(|l| l.1).sum();
         let total = input.total_eur.map(cents).transpose()?.unwrap_or(sum);
         let payment = if total == 0 && lines.iter().all(|l| l.2.is_some()) {
             INCLUDED
         } else {
-            PAYMENT_METHODS.iter().map(|m| m.0).find(|k| *k == input.payment_method).ok_or_else(|| Error::invalid("Elige cómo ha pagado."))?
+            PAYMENT_METHODS
+                .iter()
+                .map(|m| m.0)
+                .find(|k| *k == input.payment_method)
+                .ok_or_else(|| Error::invalid("Elige cómo ha pagado."))?
         };
-        Ok(Checked { cut_notes, next_topic, recipe, payment: payment.to_owned(), total, lines })
+        Ok(Checked {
+            cut_notes,
+            next_topic,
+            recipe,
+            payment: payment.to_owned(),
+            total,
+            lines,
+        })
     }
 
     /// Corrige una visita ya guardada. No cambia de cliente, de fecha ni de cita, ni alarga el acceso a la ficha.
@@ -558,13 +744,26 @@ impl Store {
             .optional()?
             .ok_or(NO_VISIT)?;
         let client = self.accessible(actor, client).map_err(|_| NO_VISIT)?;
-        if !can_edit(actor, barber, created_by, &created_at, edited_by, self.now())? {
+        if !can_edit(
+            actor,
+            barber,
+            created_by,
+            &created_at,
+            edited_by,
+            self.now(),
+        )? {
             return Err(Error::Forbidden("Solo puedes corregir tus visitas de las últimas 24 horas. Pídeselo al responsable.".into()));
         }
         if input.appointment_id.is_some() || !input.traits.is_empty() {
-            return Err(Error::invalid("Eso no se puede cambiar al corregir una visita."));
+            return Err(Error::invalid(
+                "Eso no se puede cambiar al corregir una visita.",
+            ));
         }
-        let new_barber = if actor.is_owner() { input.barber_id.unwrap_or(barber) } else { barber };
+        let new_barber = if actor.is_owner() {
+            input.barber_id.unwrap_or(barber)
+        } else {
+            barber
+        };
         // Quien la hizo puede estar ya de baja: solo se comprueba si cambia.
         if new_barber != barber {
             self.check_barber(new_barber)?;

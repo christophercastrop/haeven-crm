@@ -32,7 +32,10 @@ fn notices_on(s: &Store) -> Result<bool> {
 /// Direcciones IPv4 privadas del PC, primero la de la red por la que sale a internet.
 fn addresses() -> Vec<Ipv4Addr> {
     // «Conectar» un socket UDP no envía nada: solo pregunta al sistema qué interfaz usaría.
-    let main = UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("8.8.8.8:53").and_then(|_| s.local_addr())).ok().map(|a| a.ip());
+    let main = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| s.connect("8.8.8.8:53").and_then(|_| s.local_addr()))
+        .ok()
+        .map(|a| a.ip());
     let mut v: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()
@@ -60,7 +63,10 @@ fn qr(url: &str) -> Result<Value> {
     Ok(json!({ "url": url, "size": size, "path": path }))
 }
 
-pub(crate) async fn status(State(app): State<App>, Auth(actor): Auth) -> std::result::Result<Json<Value>, ApiError> {
+pub(crate) async fn status(
+    State(app): State<App>,
+    Auth(actor): Auth,
+) -> std::result::Result<Json<Value>, ApiError> {
     let a = app.clone();
     let notices = app
         .with(move |s| {
@@ -69,7 +75,10 @@ pub(crate) async fn status(State(app): State<App>, Auth(actor): Auth) -> std::re
         })
         .await?;
     let v = blocking(move || {
-        let links = addresses().into_iter().map(|ip| qr(&format!("http://{ip}:{}", a.config.port))).collect::<Result<Vec<_>>>()?;
+        let links = addresses()
+            .into_iter()
+            .map(|ip| qr(&format!("http://{ip}:{}", a.config.port)))
+            .collect::<Result<Vec<_>>>()?;
         let desktop = match &a.config.desktop {
             Some(d) => json!({ "autostart": d.autostart()?, "notices": notices }),
             None => Value::Null,
@@ -130,7 +139,13 @@ impl Seen {
     fn fresh(&mut self, soon: Vec<SoonAppointment>) -> Vec<Notice> {
         let now: HashSet<_> = soon.iter().map(|a| (a.id, a.starts_at.clone())).collect();
         self.0.retain(|k| now.contains(k));
-        soon.into_iter().filter(|a| self.0.insert((a.id, a.starts_at.clone()))).map(|a| Notice { time: a.time, name: a.name }).collect()
+        soon.into_iter()
+            .filter(|a| self.0.insert((a.id, a.starts_at.clone())))
+            .map(|a| Notice {
+                time: a.time,
+                name: a.name,
+            })
+            .collect()
     }
 }
 
@@ -139,7 +154,16 @@ pub fn spawn_notices(app: App, show: impl Fn(Notice) + Send + 'static) {
     tokio::spawn(async move {
         let mut seen = Seen::default();
         loop {
-            match app.with(|s| if notices_on(s)? { s.starting_soon(NOTICE_MINUTES) } else { Ok(Vec::new()) }).await {
+            match app
+                .with(|s| {
+                    if notices_on(s)? {
+                        s.starting_soon(NOTICE_MINUTES)
+                    } else {
+                        Ok(Vec::new())
+                    }
+                })
+                .await
+            {
                 Ok(soon) => seen.fresh(soon).into_iter().for_each(&show),
                 Err(e) => tracing::error!("avisos: {}", e.message()),
             }
@@ -154,11 +178,20 @@ mod tests {
 
     #[test]
     fn avisa_una_vez_por_cita_y_hora() {
-        let a = |id, at: &str| SoonAppointment { id, starts_at: at.into(), time: "10:00".into(), name: "X".into() };
+        let a = |id, at: &str| SoonAppointment {
+            id,
+            starts_at: at.into(),
+            time: "10:00".into(),
+            name: "X".into(),
+        };
         let mut seen = Seen::default();
         assert_eq!(seen.fresh(vec![a(1, "t1")]).len(), 1);
         assert_eq!(seen.fresh(vec![a(1, "t1"), a(2, "t1")]).len(), 1);
-        assert_eq!(seen.fresh(vec![a(1, "t2"), a(2, "t1")]).len(), 1, "cambio de hora");
+        assert_eq!(
+            seen.fresh(vec![a(1, "t2"), a(2, "t1")]).len(),
+            1,
+            "cambio de hora"
+        );
         assert_eq!(seen.fresh(vec![a(1, "t2"), a(2, "t1")]).len(), 0);
     }
 
@@ -168,7 +201,12 @@ mod tests {
         let n = v["size"].as_u64().unwrap();
         // Esquina de los tres cuadrados grandes.
         for (x, y) in [(0, 0), (n - 7, 0), (0, n - 7)] {
-            assert!(v["path"].as_str().unwrap().contains(&format!("M{x} {y}h1v1h-1z")));
+            assert!(
+                v["path"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("M{x} {y}h1v1h-1z"))
+            );
         }
     }
 }

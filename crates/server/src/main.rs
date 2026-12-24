@@ -18,7 +18,10 @@ fn main() -> Result<(), AnyError> {
             eprintln!("Frase de la copia:");
             let mut phrase = String::new();
             std::io::stdin().read_line(&mut phrase)?;
-            println!("{:?}", haeven_core::backup::restore(file.as_ref(), &phrase, target.as_ref())?);
+            println!(
+                "{:?}",
+                haeven_core::backup::restore(file.as_ref(), &phrase, target.as_ref())?
+            );
             Ok(())
         }
         [] => tokio::runtime::Runtime::new()?.block_on(serve()),
@@ -44,6 +47,6 @@ async fn serve() -> Result<(), AnyError> {
     spawn_daily_backups(app.clone());
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("http://{}", listener.local_addr()?);
-    axum::serve(listener, router(app).into_make_service_with_connect_info::<SocketAddr>()).await?;
+    haeven_server::serve(listener, router(app)).await?;
     Ok(())
 }

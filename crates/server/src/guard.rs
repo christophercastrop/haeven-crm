@@ -31,19 +31,33 @@ fn is_local(addr: &SocketAddr) -> bool {
 /// llega con su propio dominio en `Host` y se rechaza aquí.
 fn host_allowed(host: &str) -> bool {
     host.parse::<SocketAddr>().is_ok()
-        || host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().is_ok()
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok()
         || host.split(':').next() == Some("localhost")
 }
 
-fn check(lan: bool, addr: Option<SocketAddr>, method: &Method, headers: &HeaderMap) -> Result<(), &'static str> {
+fn check(
+    lan: bool,
+    addr: Option<SocketAddr>,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Result<(), &'static str> {
     // Dirección real del socket; nunca X-Forwarded-For, que la escribe quien llama.
     if !addr.is_some_and(|a| is_local(&a)) {
         return Err("Solo se puede entrar desde la red del local.");
     }
     if !lan && !addr.is_some_and(|a| is_loopback(&a)) {
-        return Err("El uso desde el móvil está apagado. El responsable lo enciende en Ajustes, en el PC de la barbería.");
+        return Err(
+            "El uso desde el móvil está apagado. El responsable lo enciende en Ajustes, en el PC de la barbería.",
+        );
     }
-    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or("");
     if !host_allowed(host) {
         return Err("Dirección no permitida.");
     }
@@ -52,7 +66,11 @@ fn check(lan: bool, addr: Option<SocketAddr>, method: &Method, headers: &HeaderM
             return Err("Petición no permitida.");
         }
         if let Some(origin) = headers.get(header::ORIGIN) {
-            let same = origin.to_str().ok().and_then(|o| o.strip_prefix("http://")).is_some_and(|o| o == host);
+            let same = origin
+                .to_str()
+                .ok()
+                .and_then(|o| o.strip_prefix("http://"))
+                .is_some_and(|o| o == host);
             if !same {
                 return Err("Petición no permitida.");
             }
@@ -62,17 +80,31 @@ fn check(lan: bool, addr: Option<SocketAddr>, method: &Method, headers: &HeaderM
 }
 
 pub(crate) async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
-    let addr = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    let addr = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0);
     let api = req.uri().path().starts_with("/api/");
-    let mut res = match check(app.lan.load(std::sync::atomic::Ordering::Relaxed), addr, req.method(), req.headers()) {
+    let mut res = match check(
+        app.lan.load(std::sync::atomic::Ordering::Relaxed),
+        addr,
+        req.method(),
+        req.headers(),
+    ) {
         Ok(()) => next.run(req).await,
         Err(msg) if !api => (StatusCode::FORBIDDEN, msg).into_response(),
         Err(msg) => ApiError::new(StatusCode::FORBIDDEN, msg).into_response(),
     };
     let h = res.headers_mut();
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(

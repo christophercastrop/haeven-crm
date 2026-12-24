@@ -133,7 +133,9 @@ pub struct OpenAppointment {
 fn text(v: &Option<String>, max: usize, what: &str) -> Result<Option<String>> {
     match v.as_deref().map(str::trim) {
         None | Some("") => Ok(None),
-        Some(s) if s.chars().count() > max => Err(Error::Invalid(format!("{what}: como máximo {max} caracteres."))),
+        Some(s) if s.chars().count() > max => Err(Error::Invalid(format!(
+            "{what}: como máximo {max} caracteres."
+        ))),
         Some(s) => Ok(Some(s.to_owned())),
     }
 }
@@ -172,24 +174,46 @@ struct CleanClient {
 }
 
 fn clean(input: &ClientInput) -> Result<CleanClient> {
-    let first_name = text(&Some(input.first_name.clone()), 60, "Nombre")?.ok_or_else(|| Error::invalid("Escribe el nombre del cliente."))?;
+    let first_name = text(&Some(input.first_name.clone()), 60, "Nombre")?
+        .ok_or_else(|| Error::invalid("Escribe el nombre del cliente."))?;
     let last_name = text(&input.last_name, 80, "Apellidos")?;
     let phone = text(&input.phone, 30, "Teléfono")?;
     if let Some(p) = &phone {
         let digits = p.chars().filter(char::is_ascii_digit).count();
-        if digits < 6 || !p.chars().all(|c| c.is_ascii_digit() || " +-().".contains(c)) {
-            return Err(Error::invalid("El teléfono solo puede llevar números, espacios y +."));
+        if digits < 6
+            || !p
+                .chars()
+                .all(|c| c.is_ascii_digit() || " +-().".contains(c))
+        {
+            return Err(Error::invalid(
+                "El teléfono solo puede llevar números, espacios y +.",
+            ));
         }
     }
     let email = text(&input.email, 120, "Email")?;
     if let Some(e) = &email {
-        let ok = e.split_once('@').is_some_and(|(a, b)| !a.is_empty() && b.contains('.') && !b.contains('@')) && !e.contains(char::is_whitespace);
+        let ok = e
+            .split_once('@')
+            .is_some_and(|(a, b)| !a.is_empty() && b.contains('.') && !b.contains('@'))
+            && !e.contains(char::is_whitespace);
         if !ok {
-            return Err(Error::invalid("El email no parece correcto. Ejemplo: nombre@correo.com"));
+            return Err(Error::invalid(
+                "El email no parece correcto. Ejemplo: nombre@correo.com",
+            ));
         }
     }
-    let search_name = fold_name(&format!("{first_name} {}", last_name.as_deref().unwrap_or("")));
-    Ok(CleanClient { first_name, last_name, phone, email, notes: text(&input.notes, 500, "Notas")?, search_name })
+    let search_name = fold_name(&format!(
+        "{first_name} {}",
+        last_name.as_deref().unwrap_or("")
+    ));
+    Ok(CleanClient {
+        first_name,
+        last_name,
+        phone,
+        email,
+        notes: text(&input.notes, 500, "Notas")?,
+        search_name,
+    })
 }
 
 const CLIENT_COLS: &str = "c.id, c.first_name, c.last_name, c.phone, c.email, c.notes,
@@ -201,32 +225,43 @@ const CLIENT_COLS: &str = "c.id, c.first_name, c.last_name, c.phone, c.email, c.
 
 pub(crate) fn get_client(conn: &Connection, id: i64) -> Result<Option<ClientRow>> {
     Ok(conn
-        .query_row(&format!("SELECT {CLIENT_COLS} FROM clients c WHERE c.id = ?"), [id], |r| {
-            let w = Consents { profile: r.get(9)?, photos: r.get(10)?, contact: r.get(11)? };
-            Ok(ClientRow {
-                id: r.get(0)?,
-                first_name: r.get(1)?,
-                last_name: r.get(2)?,
-                phone: r.get(3)?,
-                email: r.get(4)?,
-                notes: r.get(5)?,
-                consents: Consents {
-                    profile: r.get::<_, bool>(6)? && !w.profile,
-                    photos: r.get::<_, bool>(7)? && !w.photos,
-                    contact: r.get::<_, bool>(8)? && !w.contact,
-                },
-                withdrawals: w,
-                created_at: r.get(12)?,
-                known_before: r.get(13)?,
-            })
-        })
+        .query_row(
+            &format!("SELECT {CLIENT_COLS} FROM clients c WHERE c.id = ?"),
+            [id],
+            |r| {
+                let w = Consents {
+                    profile: r.get(9)?,
+                    photos: r.get(10)?,
+                    contact: r.get(11)?,
+                };
+                Ok(ClientRow {
+                    id: r.get(0)?,
+                    first_name: r.get(1)?,
+                    last_name: r.get(2)?,
+                    phone: r.get(3)?,
+                    email: r.get(4)?,
+                    notes: r.get(5)?,
+                    consents: Consents {
+                        profile: r.get::<_, bool>(6)? && !w.profile,
+                        photos: r.get::<_, bool>(7)? && !w.photos,
+                        contact: r.get::<_, bool>(8)? && !w.contact,
+                    },
+                    withdrawals: w,
+                    created_at: r.get(12)?,
+                    known_before: r.get(13)?,
+                })
+            },
+        )
         .optional()?)
 }
 
 pub(crate) fn traits_of(conn: &Connection, id: i64) -> Result<Traits> {
-    let mut st = conn.prepare_cached("SELECT key, value FROM client_traits WHERE client_id = ? ORDER BY id")?;
+    let mut st = conn
+        .prepare_cached("SELECT key, value FROM client_traits WHERE client_id = ? ORDER BY id")?;
     let mut out = Traits::new();
-    for row in st.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+    for row in st.query_map([id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })? {
         let (k, v) = row?;
         out.entry(k).or_default().push(v);
     }
@@ -239,28 +274,48 @@ pub(crate) fn save_traits(tx: &Transaction, client: &ClientRow, traits: &Traits)
         return Ok(());
     }
     if !client.consents.profile {
-        return Err(Error::Consent("El cliente no ha dado permiso para guardar sus preferencias."));
+        return Err(Error::Consent(
+            "El cliente no ha dado permiso para guardar sus preferencias.",
+        ));
     }
     for (key, values) in traits {
-        let def = TRAITS.iter().find(|t| t.key == key).ok_or_else(|| Error::invalid("Esa preferencia no existe."))?;
+        let def = TRAITS
+            .iter()
+            .find(|t| t.key == key)
+            .ok_or_else(|| Error::invalid("Esa preferencia no existe."))?;
         let mut clean: Vec<&str> = Vec::new();
         for v in values.iter().map(|v| v.trim()).filter(|v| !v.is_empty()) {
             if v.chars().count() > TRAIT_MAX_CHARS {
-                return Err(Error::Invalid(format!("{}: como máximo {TRAIT_MAX_CHARS} caracteres.", def.label)));
+                return Err(Error::Invalid(format!(
+                    "{}: como máximo {TRAIT_MAX_CHARS} caracteres.",
+                    def.label
+                )));
             }
             if !def.free_text && !def.options.contains(&v) {
-                return Err(Error::Invalid(format!("{}: valor no permitido.", def.label)));
+                return Err(Error::Invalid(format!(
+                    "{}: valor no permitido.",
+                    def.label
+                )));
             }
             if !clean.contains(&v) {
                 clean.push(v);
             }
         }
         if clean.len() > if def.multi { 20 } else { 1 } {
-            return Err(Error::Invalid(format!("{}: demasiados valores.", def.label)));
+            return Err(Error::Invalid(format!(
+                "{}: demasiados valores.",
+                def.label
+            )));
         }
-        tx.execute("DELETE FROM client_traits WHERE client_id = ? AND key = ?", params![client.id, key])?;
+        tx.execute(
+            "DELETE FROM client_traits WHERE client_id = ? AND key = ?",
+            params![client.id, key],
+        )?;
         for v in clean {
-            tx.execute("INSERT INTO client_traits (client_id, key, value) VALUES (?,?,?)", params![client.id, key, v])?;
+            tx.execute(
+                "INSERT INTO client_traits (client_id, key, value) VALUES (?,?,?)",
+                params![client.id, key, v],
+            )?;
         }
     }
     Ok(())
@@ -299,7 +354,11 @@ impl Store {
 
     pub fn search_clients(&self, actor: &Actor, q: &str) -> Result<Vec<ClientSummary>> {
         actor.require_owner()?;
-        let esc = |s: &str| s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let esc = |s: &str| {
+            s.replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        };
         let name = format!("%{}%", esc(&fold_name(q)));
         let raw = format!("%{}%", esc(q.trim()));
         let mut st = self.conn.prepare(
@@ -325,10 +384,17 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn create_client(&mut self, actor: &Actor, input: &ClientInput, consents: Consents) -> Result<i64> {
+    pub fn create_client(
+        &mut self,
+        actor: &Actor,
+        input: &ClientInput,
+        consents: Consents,
+    ) -> Result<i64> {
         let c = clean(input)?;
         if c.notes.is_some() && !consents.profile {
-            return Err(Error::Consent("Para guardar notas hace falta el permiso de ficha."));
+            return Err(Error::Consent(
+                "Para guardar notas hace falta el permiso de ficha.",
+            ));
         }
         let now = self.now_iso();
         let at = |on: bool| on.then(|| now.clone());
@@ -345,23 +411,42 @@ impl Store {
             ],
         )?;
         let id = tx.last_insert_rowid();
-        audit(&tx, &now, Some(actor.id), "client_create", "client", Some(id))?;
+        audit(
+            &tx,
+            &now,
+            Some(actor.id),
+            "client_create",
+            "client",
+            Some(id),
+        )?;
         tx.commit()?;
         Ok(id)
     }
 
     pub fn client_view(&self, actor: &Actor, id: i64) -> Result<ClientView> {
         let client = self.accessible(actor, id)?;
-        audit(&self.conn, &self.now_iso(), Some(actor.id), "client_view", "client", Some(id))?;
+        audit(
+            &self.conn,
+            &self.now_iso(),
+            Some(actor.id),
+            "client_view",
+            "client",
+            Some(id),
+        )?;
         let (n, first, last): (i64, Option<String>, Option<String>) = self.conn.query_row(
             "SELECT count(*), min(visited_at), max(visited_at) FROM visits WHERE client_id = ?",
             [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let day = |s: &str| -> Result<_> { Ok(parse_iso(s)?.with_timezone(&self.tz).date_naive()) };
-        let days_since_last_visit = last.as_deref().map(|l| Ok::<_, Error>((self.today() - day(l)?).num_days())).transpose()?;
+        let days_since_last_visit = last
+            .as_deref()
+            .map(|l| Ok::<_, Error>((self.today() - day(l)?).num_days()))
+            .transpose()?;
         let avg_interval_days = match (first.as_deref(), last.as_deref()) {
-            (Some(f), Some(l)) if n >= 2 => Some(((day(l)? - day(f)?).num_days() as f64 / (n - 1) as f64).round() as i64),
+            (Some(f), Some(l)) if n >= 2 => {
+                Some(((day(l)? - day(f)?).num_days() as f64 / (n - 1) as f64).round() as i64)
+            }
             _ => None,
         };
         let (from, to) = self.day_range(self.today())?;
@@ -401,7 +486,9 @@ impl Store {
         let current = self.accessible(actor, id)?;
         let c = clean(input)?;
         if c.notes.is_some() && c.notes != current.notes && !current.consents.profile {
-            return Err(Error::Consent("Para guardar notas hace falta el permiso de ficha."));
+            return Err(Error::Consent(
+                "Para guardar notas hace falta el permiso de ficha.",
+            ));
         }
         let now = self.now_iso();
         let tx = self.conn.transaction()?;
@@ -410,7 +497,14 @@ impl Store {
                                 known_before=coalesce(?, known_before) WHERE id=?",
             params![c.first_name, c.last_name, c.phone, c.email, c.notes, c.search_name, now, input.known_before, id],
         )?;
-        audit(&tx, &now, Some(actor.id), "client_update", "client", Some(id))?;
+        audit(
+            &tx,
+            &now,
+            Some(actor.id),
+            "client_update",
+            "client",
+            Some(id),
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -420,7 +514,14 @@ impl Store {
         let now = self.now_iso();
         let tx = self.conn.transaction()?;
         save_traits(&tx, &client, traits)?;
-        audit(&tx, &now, Some(actor.id), "traits_update", "client", Some(id))?;
+        audit(
+            &tx,
+            &now,
+            Some(actor.id),
+            "traits_update",
+            "client",
+            Some(id),
+        )?;
         tx.commit()?;
         traits_of(&self.conn, id)
     }
@@ -438,7 +539,13 @@ impl Store {
 
     /// Conceder o retirar un permiso. Retirarlo borra datos sin vuelta atrás, así que solo lo ejecuta el
     /// responsable; un barbero deja la petición anotada y el dato queda congelado mientras tanto.
-    pub fn set_consent(&mut self, actor: &Actor, id: i64, kind: ConsentKind, granted: bool) -> Result<ConsentOutcome> {
+    pub fn set_consent(
+        &mut self,
+        actor: &Actor,
+        id: i64,
+        kind: ConsentKind,
+        granted: bool,
+    ) -> Result<ConsentOutcome> {
         self.accessible(actor, id)?;
         let now = self.now_iso();
         let mut files = Vec::new();
@@ -450,9 +557,14 @@ impl Store {
         )?;
         let outcome = if granted {
             if pending && !actor.is_owner() {
-                return Err(Error::Forbidden("Hay una retirada pendiente. Solo el responsable puede cambiarla.".into()));
+                return Err(Error::Forbidden(
+                    "Hay una retirada pendiente. Solo el responsable puede cambiarla.".into(),
+                ));
             }
-            tx.execute("DELETE FROM consent_withdrawals WHERE client_id = ? AND kind = ?", params![id, kind.as_str()])?;
+            tx.execute(
+                "DELETE FROM consent_withdrawals WHERE client_id = ? AND kind = ?",
+                params![id, kind.as_str()],
+            )?;
             let col = kind.column();
             tx.execute(
                 &format!("UPDATE clients SET {col} = coalesce({col}, ?1), consent_text_version = ?2, updated_at = ?1 WHERE id = ?3"),
@@ -466,13 +578,25 @@ impl Store {
             )?;
             ConsentOutcome::Requested
         } else {
-            tx.execute("DELETE FROM consent_withdrawals WHERE client_id = ? AND kind = ?", params![id, kind.as_str()])?;
-            tx.execute(&format!("UPDATE clients SET {} = NULL, updated_at = ? WHERE id = ?", kind.column()), params![now, id])?;
+            tx.execute(
+                "DELETE FROM consent_withdrawals WHERE client_id = ? AND kind = ?",
+                params![id, kind.as_str()],
+            )?;
+            tx.execute(
+                &format!(
+                    "UPDATE clients SET {} = NULL, updated_at = ? WHERE id = ?",
+                    kind.column()
+                ),
+                params![now, id],
+            )?;
             match kind {
                 ConsentKind::Profile => {
                     tx.execute("DELETE FROM client_traits WHERE client_id = ?", [id])?;
                     tx.execute("UPDATE clients SET notes = NULL WHERE id = ?", [id])?;
-                    tx.execute("UPDATE visits SET next_topic = NULL WHERE client_id = ?", [id])?;
+                    tx.execute(
+                        "UPDATE visits SET next_topic = NULL WHERE client_id = ?",
+                        [id],
+                    )?;
                 }
                 ConsentKind::Photos => {
                     files = photo_files(&tx, id)?;
@@ -522,7 +646,14 @@ impl Store {
             let bytes = self.read_photo(actor, p.id, false)?;
             photos.push(serde_json::json!({ "createdAt": p.created_at, "jpegBase64": base64::engine::general_purpose::STANDARD.encode(bytes) }));
         }
-        audit(&self.conn, &self.now_iso(), Some(actor.id), "client_export", "client", Some(id))?;
+        audit(
+            &self.conn,
+            &self.now_iso(),
+            Some(actor.id),
+            "client_export",
+            "client",
+            Some(id),
+        )?;
         Ok(serde_json::json!({
             "exportedAt": self.now_iso(), "client": client, "consentDates": consents, "preferences": traits_of(&self.conn, id)?,
             "appointments": appointments, "visits": visits_of(&self.conn, id, actor, i64::MAX, self.now())?, "photos": photos,
@@ -537,7 +668,14 @@ impl Store {
         let tx = self.conn.transaction()?;
         let files = photo_files(&tx, id)?;
         tx.execute("DELETE FROM clients WHERE id = ?", [id])?;
-        audit(&tx, &now, Some(actor.id), "client_delete", "client", Some(id))?;
+        audit(
+            &tx,
+            &now,
+            Some(actor.id),
+            "client_delete",
+            "client",
+            Some(id),
+        )?;
         tx.commit()?;
         remove_files(&self.data_dir, &files);
         Ok(())
@@ -546,5 +684,7 @@ impl Store {
 
 fn photo_files(conn: &Connection, client_id: i64) -> Result<Vec<String>> {
     let mut st = conn.prepare("SELECT file_name FROM photos WHERE client_id = ?")?;
-    Ok(st.query_map([client_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    Ok(st
+        .query_map([client_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }

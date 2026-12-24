@@ -55,7 +55,13 @@ struct Req<'a> {
     origin: Option<&'a str>,
     header: bool,
 }
-const OK: Req = Req { from: MOVIL, cookie: "", host: "192.168.1.10:4600", origin: None, header: true };
+const OK: Req = Req {
+    from: MOVIL,
+    cookie: "",
+    host: "192.168.1.10:4600",
+    origin: None,
+    header: true,
+};
 
 impl Web {
     /// Con el uso desde el móvil encendido. `nueva` es como queda recién instalada.
@@ -70,12 +76,32 @@ impl Web {
         let store = Store::open(dir.path()).unwrap();
         f(&store);
         let secrets = Arc::new(Mem::default());
-        let config = Config { web_dir: None, secrets: secrets.clone(), port: 4600, desktop: Some(Arc::new(Pc::default())) };
-        Web { dir, r: router(App::new(store, config)), secrets }
+        let config = Config {
+            web_dir: None,
+            secrets: secrets.clone(),
+            port: 4600,
+            desktop: Some(Arc::new(Pc::default())),
+        };
+        Web {
+            dir,
+            r: router(App::new(store, config)),
+            secrets,
+        }
     }
 
-    async fn raw(&self, q: &Req<'_>, method: &str, path: &str, ctype: &str, body: Vec<u8>) -> Response<Body> {
-        let mut b = Request::builder().method(method).uri(path).header("host", q.host).header("content-type", ctype);
+    async fn raw(
+        &self,
+        q: &Req<'_>,
+        method: &str,
+        path: &str,
+        ctype: &str,
+        body: Vec<u8>,
+    ) -> Response<Body> {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", q.host)
+            .header("content-type", ctype);
         if q.header {
             b = b.header("x-haeven", "1");
         }
@@ -87,34 +113,90 @@ impl Web {
         }
         let mut req = b.body(Body::from(body)).unwrap();
         if !q.from.is_empty() {
-            req.extensions_mut().insert(ConnectInfo(q.from.parse::<SocketAddr>().unwrap()));
+            req.extensions_mut()
+                .insert(ConnectInfo(q.from.parse::<SocketAddr>().unwrap()));
         }
         self.r.clone().oneshot(req).await.unwrap()
     }
 
-    async fn call(&self, q: &Req<'_>, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
-        let res = self.raw(q, method, path, "application/json", if body.is_null() { vec![] } else { body.to_string().into() }).await;
+    async fn call(
+        &self,
+        q: &Req<'_>,
+        method: &str,
+        path: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
+        let res = self
+            .raw(
+                q,
+                method,
+                path,
+                "application/json",
+                if body.is_null() {
+                    vec![]
+                } else {
+                    body.to_string().into()
+                },
+            )
+            .await;
         let status = res.status();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
 
     /// Cookie de sesión tras una respuesta correcta.
     async fn session(&self, from: &str, path: &str, body: Value) -> String {
-        let res = self.raw(&Req { from, ..OK }, "POST", path, "application/json", body.to_string().into()).await;
+        let res = self
+            .raw(
+                &Req { from, ..OK },
+                "POST",
+                path,
+                "application/json",
+                body.to_string().into(),
+            )
+            .await;
         assert_eq!(res.status(), 200);
         let c = res.headers()["set-cookie"].to_str().unwrap().to_owned();
-        assert!(c.contains("HttpOnly") && c.contains("SameSite=Strict"), "{c}");
+        assert!(
+            c.contains("HttpOnly") && c.contains("SameSite=Strict"),
+            "{c}"
+        );
         c.split(';').next().unwrap().to_owned()
     }
 
     async fn setup(&self) -> String {
-        self.session(PC, "/api/auth/setup", json!({ "name": "Dueño", "pin": PIN })).await
+        self.session(
+            PC,
+            "/api/auth/setup",
+            json!({ "name": "Dueño", "pin": PIN }),
+        )
+        .await
     }
     async fn barber(&self, owner: &str) -> (i64, String) {
-        let (_, v) = self.call(&Req { cookie: owner, ..OK }, "POST", "/api/users", json!({ "name": "Ana", "pin": PIN2 })).await;
+        let (_, v) = self
+            .call(
+                &Req {
+                    cookie: owner,
+                    ..OK
+                },
+                "POST",
+                "/api/users",
+                json!({ "name": "Ana", "pin": PIN2 }),
+            )
+            .await;
         let id = v["id"].as_i64().unwrap();
-        (id, self.session(MOVIL, "/api/auth/login", json!({ "userId": id, "pin": PIN2 })).await)
+        (
+            id,
+            self.session(
+                MOVIL,
+                "/api/auth/login",
+                json!({ "userId": id, "pin": PIN2 }),
+            )
+            .await,
+        )
     }
 }
 
@@ -155,7 +237,13 @@ const PRIVATE: &[(&str, &str)] = &[
     ("GET", "/api/device"),
     ("PUT", "/api/device"),
 ];
-const PUBLIC: &[&str] = &["/auth/start", "/auth/setup", "/auth/login", "/auth/logout", "/backup/recover"];
+const PUBLIC: &[&str] = &[
+    "/auth/start",
+    "/auth/setup",
+    "/auth/login",
+    "/auth/logout",
+    "/backup/recover",
+];
 
 #[tokio::test]
 async fn sin_sesion_todo_responde_401() {
@@ -163,7 +251,18 @@ async fn sin_sesion_todo_responde_401() {
     w.setup().await;
     for cookie in ["", "haeven_session=inventada", "otra_haeven_session=x"] {
         for (m, p) in PRIVATE {
-            let (s, _) = w.call(&Req { from: PC, cookie, ..OK }, m, p, Value::Null).await;
+            let (s, _) = w
+                .call(
+                    &Req {
+                        from: PC,
+                        cookie,
+                        ..OK
+                    },
+                    m,
+                    p,
+                    Value::Null,
+                )
+                .await;
             assert_eq!(s, 401, "{m} {p}");
         }
     }
@@ -173,11 +272,18 @@ async fn sin_sesion_todo_responde_401() {
 #[test]
 fn la_lista_de_rutas_esta_completa() {
     let src = include_str!("../src/routes.rs");
-    let routes: Vec<&str> = src.split(".route(\"").skip(1).map(|r| r.split('"').next().unwrap()).collect();
+    let routes: Vec<&str> = src
+        .split(".route(\"")
+        .skip(1)
+        .map(|r| r.split('"').next().unwrap())
+        .collect();
     assert!(routes.len() > 20);
     for r in routes {
         let concrete = format!("/api{}", r.replace("{id}", "1").replace("{kind}", "photos"));
-        assert!(PUBLIC.contains(&r) || PRIVATE.iter().any(|(_, p)| *p == concrete), "falta {r}");
+        assert!(
+            PUBLIC.contains(&r) || PRIVATE.iter().any(|(_, p)| *p == concrete),
+            "falta {r}"
+        );
     }
 }
 
@@ -186,7 +292,11 @@ async fn el_barbero_no_entra_en_rutas_del_responsable() {
     let w = Web::new();
     let owner = w.setup().await;
     let (id, ana) = w.barber(&owner).await;
-    let q = Req { from: PC, cookie: &ana, ..OK };
+    let q = Req {
+        from: PC,
+        cookie: &ana,
+        ..OK
+    };
     let me = format!("/api/users/{id}");
     for (m, p, b) in [
         ("GET", "/api/clients", Value::Null),
@@ -217,40 +327,129 @@ async fn el_barbero_no_entra_en_rutas_del_responsable() {
 async fn configurar_y_ver_la_frase_solo_desde_el_pc() {
     let w = Web::new();
     let b = json!({ "name": "Intruso", "pin": PIN });
-    assert_eq!(w.call(&OK, "POST", "/api/auth/setup", b.clone()).await.0, 403);
+    assert_eq!(
+        w.call(&OK, "POST", "/api/auth/setup", b.clone()).await.0,
+        403
+    );
     let owner = w.setup().await;
-    assert_eq!(w.call(&Req { from: PC, ..OK }, "POST", "/api/auth/setup", b).await.0, 409);
-    let phone = Req { cookie: &owner, ..OK };
-    let pc = Req { from: PC, cookie: &owner, ..OK };
-    assert_eq!(w.call(&phone, "POST", "/api/backup/passphrase", Value::Null).await.0, 403);
-    assert_eq!(w.call(&phone, "PUT", "/api/backup/folder", json!({ "path": "/tmp" })).await.0, 403);
-    let (s, v) = w.call(&pc, "POST", "/api/backup/passphrase", Value::Null).await;
-    assert_eq!((s.as_u16(), v["passphrase"].as_str().unwrap().len()), (200, 29));
-    assert_eq!(w.call(&pc, "POST", "/api/backup/passphrase", Value::Null).await.1, v, "no debe cambiar al volver a verla");
+    assert_eq!(
+        w.call(&Req { from: PC, ..OK }, "POST", "/api/auth/setup", b)
+            .await
+            .0,
+        409
+    );
+    let phone = Req {
+        cookie: &owner,
+        ..OK
+    };
+    let pc = Req {
+        from: PC,
+        cookie: &owner,
+        ..OK
+    };
+    assert_eq!(
+        w.call(&phone, "POST", "/api/backup/passphrase", Value::Null)
+            .await
+            .0,
+        403
+    );
+    assert_eq!(
+        w.call(
+            &phone,
+            "PUT",
+            "/api/backup/folder",
+            json!({ "path": "/tmp" })
+        )
+        .await
+        .0,
+        403
+    );
+    let (s, v) = w
+        .call(&pc, "POST", "/api/backup/passphrase", Value::Null)
+        .await;
+    assert_eq!(
+        (s.as_u16(), v["passphrase"].as_str().unwrap().len()),
+        (200, 29)
+    );
+    assert_eq!(
+        w.call(&pc, "POST", "/api/backup/passphrase", Value::Null)
+            .await
+            .1,
+        v,
+        "no debe cambiar al volver a verla"
+    );
 }
 
 #[tokio::test]
 async fn copia_y_comprobacion_por_la_api() {
     let w = Web::new();
     let owner = w.setup().await;
-    let pc = Req { from: PC, cookie: &owner, ..OK };
-    assert_eq!(w.call(&pc, "POST", "/api/backup", Value::Null).await.0, 409, "sin frase no hay copia");
-    w.call(&pc, "POST", "/api/backup/passphrase", Value::Null).await;
+    let pc = Req {
+        from: PC,
+        cookie: &owner,
+        ..OK
+    };
+    assert_eq!(
+        w.call(&pc, "POST", "/api/backup", Value::Null).await.0,
+        409,
+        "sin frase no hay copia"
+    );
+    w.call(&pc, "POST", "/api/backup/passphrase", Value::Null)
+        .await;
     let (s, v) = w.call(&pc, "POST", "/api/backup", Value::Null).await;
-    assert_eq!((s.as_u16(), &v["count"], &v["error"], &v["sameDisk"]), (200, &json!(1), &Value::Null, &json!(true)));
+    assert_eq!(
+        (s.as_u16(), &v["count"], &v["error"], &v["sameDisk"]),
+        (200, &json!(1), &Value::Null, &json!(true))
+    );
     let (s, v) = w.call(&pc, "POST", "/api/backup/check", Value::Null).await;
     assert_eq!((s.as_u16(), &v["missingPhotos"]), (200, &json!(0)));
-    assert_eq!(w.call(&pc, "PUT", "/api/backup/folder", json!({ "path": "relativa" })).await.0, 422);
+    assert_eq!(
+        w.call(
+            &pc,
+            "PUT",
+            "/api/backup/folder",
+            json!({ "path": "relativa" })
+        )
+        .await
+        .0,
+        422
+    );
 }
 
 #[tokio::test]
 async fn solo_red_local() {
     let w = Web::new();
-    for from in ["8.8.8.8:1", "[2001:db8::1]:1", "[::ffff:8.8.8.8]:1", "172.32.0.1:1", ""] {
-        assert_eq!(w.call(&Req { from, ..OK }, "GET", "/api/auth/start", Value::Null).await.0, 403, "{from}");
+    for from in [
+        "8.8.8.8:1",
+        "[2001:db8::1]:1",
+        "[::ffff:8.8.8.8]:1",
+        "172.32.0.1:1",
+        "",
+    ] {
+        assert_eq!(
+            w.call(&Req { from, ..OK }, "GET", "/api/auth/start", Value::Null)
+                .await
+                .0,
+            403,
+            "{from}"
+        );
     }
-    for from in [PC, MOVIL, "10.0.0.2:1", "172.16.0.1:1", "[::1]:1", "[fd00::1]:1", "[::ffff:192.168.1.5]:1"] {
-        assert_eq!(w.call(&Req { from, ..OK }, "GET", "/api/auth/start", Value::Null).await.0, 200, "{from}");
+    for from in [
+        PC,
+        MOVIL,
+        "10.0.0.2:1",
+        "172.16.0.1:1",
+        "[::1]:1",
+        "[fd00::1]:1",
+        "[::ffff:192.168.1.5]:1",
+    ] {
+        assert_eq!(
+            w.call(&Req { from, ..OK }, "GET", "/api/auth/start", Value::Null)
+                .await
+                .0,
+            200,
+            "{from}"
+        );
     }
 }
 
@@ -258,18 +457,78 @@ async fn solo_red_local() {
 async fn otra_web_no_puede_actuar_en_nombre_del_usuario() {
     let w = Web::new();
     let owner = w.setup().await;
-    let base = Req { cookie: &owner, ..OK };
-    let go = async |q: Req<'_>| w.call(&q, "POST", "/api/clients", json!({ "client": { "firstName": "X" } })).await.0.as_u16();
-    assert_eq!(go(Req { header: false, ..base }).await, 403);
-    for o in ["http://malo.example", "null", "https://192.168.1.10:4600", "http://192.168.1.10:9999"] {
-        assert_eq!(go(Req { origin: Some(o), ..base }).await, 403, "{o}");
+    let base = Req {
+        cookie: &owner,
+        ..OK
+    };
+    let go = async |q: Req<'_>| {
+        w.call(
+            &q,
+            "POST",
+            "/api/clients",
+            json!({ "client": { "firstName": "X" } }),
+        )
+        .await
+        .0
+        .as_u16()
+    };
+    assert_eq!(
+        go(Req {
+            header: false,
+            ..base
+        })
+        .await,
+        403
+    );
+    for o in [
+        "http://malo.example",
+        "null",
+        "https://192.168.1.10:4600",
+        "http://192.168.1.10:9999",
+    ] {
+        assert_eq!(
+            go(Req {
+                origin: Some(o),
+                ..base
+            })
+            .await,
+            403,
+            "{o}"
+        );
     }
-    assert_eq!(go(Req { origin: Some("http://192.168.1.10:4600"), ..base }).await, 200);
+    assert_eq!(
+        go(Req {
+            origin: Some("http://192.168.1.10:4600"),
+            ..base
+        })
+        .await,
+        200
+    );
     // DNS rebinding: Origin y Host coinciden, pero son un dominio.
-    for host in ["malo.example:4600", "localhost.malo.example", "", "192.168.1.10.malo.example"] {
+    for host in [
+        "malo.example:4600",
+        "localhost.malo.example",
+        "",
+        "192.168.1.10.malo.example",
+    ] {
         let origin = format!("http://{host}");
-        assert_eq!(go(Req { host, origin: Some(&origin), ..base }).await, 403, "{host}");
-        assert_eq!(w.call(&Req { host, ..base }, "GET", "/api/clients", Value::Null).await.0, 403, "{host}");
+        assert_eq!(
+            go(Req {
+                host,
+                origin: Some(&origin),
+                ..base
+            })
+            .await,
+            403,
+            "{host}"
+        );
+        assert_eq!(
+            w.call(&Req { host, ..base }, "GET", "/api/clients", Value::Null)
+                .await
+                .0,
+            403,
+            "{host}"
+        );
     }
 }
 
@@ -277,17 +536,42 @@ async fn otra_web_no_puede_actuar_en_nombre_del_usuario() {
 async fn bloqueo_tras_cinco_pin_incorrectos() {
     let w = Web::new();
     w.setup().await;
-    let go = async |from: &str, pin: &str| w.call(&Req { from, ..OK }, "POST", "/api/auth/login", json!({ "userId": 1, "pin": pin })).await.0.as_u16();
+    let go = async |from: &str, pin: &str| {
+        w.call(
+            &Req { from, ..OK },
+            "POST",
+            "/api/auth/login",
+            json!({ "userId": 1, "pin": pin }),
+        )
+        .await
+        .0
+        .as_u16()
+    };
     // A la vez, para comprobar que no se cuela ninguno de más.
     let (a, b, c, d, e, f, g) = tokio::join!(
-        go(MOVIL, "111112"), go(MOVIL, "111113"), go(MOVIL, "111114"), go(MOVIL, "111115"),
-        go(MOVIL, "111116"), go(MOVIL, "111117"), go(MOVIL, "111118")
+        go(MOVIL, "111112"),
+        go(MOVIL, "111113"),
+        go(MOVIL, "111114"),
+        go(MOVIL, "111115"),
+        go(MOVIL, "111116"),
+        go(MOVIL, "111117"),
+        go(MOVIL, "111118")
     );
     let all = [a, b, c, d, e, f, g];
-    assert_eq!((all.iter().filter(|s| **s == 401).count(), all.iter().filter(|s| **s == 429).count()), (5, 2));
+    assert_eq!(
+        (
+            all.iter().filter(|s| **s == 401).count(),
+            all.iter().filter(|s| **s == 429).count()
+        ),
+        (5, 2)
+    );
     assert_eq!(go(MOVIL, PIN).await, 429, "ni con el correcto");
     assert_eq!(go("192.168.1.51:1", PIN).await, 429, "ni desde otro móvil");
-    assert_eq!(go(PC, PIN).await, 200, "el PC no queda bloqueado por el WiFi");
+    assert_eq!(
+        go(PC, PIN).await,
+        200,
+        "el PC no queda bloqueado por el WiFi"
+    );
 }
 
 #[tokio::test]
@@ -297,8 +581,24 @@ async fn un_pin_propio_no_recupera_intentos_contra_otros() {
     let (ana, _) = w.barber(&owner).await;
     let mut codes = vec![];
     for _ in 0..6 {
-        codes.push(w.call(&OK, "POST", "/api/auth/login", json!({ "userId": 1, "pin": "111112" })).await.0.as_u16());
-        w.call(&OK, "POST", "/api/auth/login", json!({ "userId": ana, "pin": PIN2 })).await;
+        codes.push(
+            w.call(
+                &OK,
+                "POST",
+                "/api/auth/login",
+                json!({ "userId": 1, "pin": "111112" }),
+            )
+            .await
+            .0
+            .as_u16(),
+        );
+        w.call(
+            &OK,
+            "POST",
+            "/api/auth/login",
+            json!({ "userId": ana, "pin": PIN2 }),
+        )
+        .await;
     }
     assert_eq!(codes, [401, 401, 401, 401, 401, 429]);
 }
@@ -308,7 +608,18 @@ async fn pin_debil_o_mal_formado() {
     let w = Web::new();
     let pc = Req { from: PC, ..OK };
     for pin in ["1234", "111111", "123456", "987654", "12345a", "4829151"] {
-        assert_eq!(w.call(&pc, "POST", "/api/auth/setup", json!({ "name": "D", "pin": pin })).await.0, 422, "{pin}");
+        assert_eq!(
+            w.call(
+                &pc,
+                "POST",
+                "/api/auth/setup",
+                json!({ "name": "D", "pin": pin })
+            )
+            .await
+            .0,
+            422,
+            "{pin}"
+        );
     }
 }
 
@@ -316,9 +627,15 @@ async fn pin_debil_o_mal_formado() {
 async fn salir_cierra_la_sesion_en_el_servidor() {
     let w = Web::new();
     let owner = w.setup().await;
-    let q = Req { cookie: &owner, ..OK };
+    let q = Req {
+        cookie: &owner,
+        ..OK
+    };
     assert_eq!(w.call(&q, "GET", "/api/auth/me", Value::Null).await.0, 200);
-    assert_eq!(w.call(&q, "POST", "/api/auth/logout", Value::Null).await.0, 204);
+    assert_eq!(
+        w.call(&q, "POST", "/api/auth/logout", Value::Null).await.0,
+        204
+    );
     assert_eq!(w.call(&q, "GET", "/api/auth/me", Value::Null).await.0, 401);
 }
 
@@ -326,23 +643,69 @@ async fn salir_cierra_la_sesion_en_el_servidor() {
 async fn subir_y_ver_una_foto() {
     let w = Web::new();
     let owner = w.setup().await;
-    let q = Req { cookie: &owner, ..OK };
-    let (_, c) = w.call(&q, "POST", "/api/clients", json!({ "client": { "firstName": "Marc" }, "consents": { "photos": true } })).await;
+    let q = Req {
+        cookie: &owner,
+        ..OK
+    };
+    let (_, c) = w
+        .call(
+            &q,
+            "POST",
+            "/api/clients",
+            json!({ "client": { "firstName": "Marc" }, "consents": { "photos": true } }),
+        )
+        .await;
     let mut jpg = Vec::new();
-    image::RgbImage::new(8, 8).write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+    image::RgbImage::new(8, 8)
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
     let up = async |data: &[u8]| {
         let mut b = b"--B\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"../../x.jpg\"\r\n\r\n".to_vec();
         b.extend(data);
         b.extend(b"\r\n--B--\r\n");
-        let res = w.raw(&q, "POST", &format!("/api/clients/{}/photos", c["id"]), "multipart/form-data; boundary=B", b).await;
-        (res.status(), serde_json::from_slice::<Value>(&res.into_body().collect().await.unwrap().to_bytes()).unwrap())
+        let res = w
+            .raw(
+                &q,
+                "POST",
+                &format!("/api/clients/{}/photos", c["id"]),
+                "multipart/form-data; boundary=B",
+                b,
+            )
+            .await;
+        (
+            res.status(),
+            serde_json::from_slice::<Value>(&res.into_body().collect().await.unwrap().to_bytes())
+                .unwrap(),
+        )
     };
     let (s, p) = up(&jpg).await;
     assert_eq!(s, 200, "{p}");
     assert_eq!(up(b"<script>").await.0, 422);
     assert_eq!(up(&vec![0; 21 * 1024 * 1024]).await.0, 413);
-    let res = w.raw(&q, "GET", &format!("/api/photos/{}?size=thumb", p["id"]), "", vec![]).await;
-    assert_eq!((res.status().as_u16(), &res.headers()["content-type"], &res.headers()["cache-control"]), (200, &"image/jpeg".parse().unwrap(), &"no-store".parse().unwrap()));
+    let res = w
+        .raw(
+            &q,
+            "GET",
+            &format!("/api/photos/{}?size=thumb", p["id"]),
+            "",
+            vec![],
+        )
+        .await;
+    assert_eq!(
+        (
+            res.status().as_u16(),
+            &res.headers()["content-type"],
+            &res.headers()["cache-control"]
+        ),
+        (
+            200,
+            &"image/jpeg".parse().unwrap(),
+            &"no-store".parse().unwrap()
+        )
+    );
 }
 
 #[tokio::test]
@@ -350,7 +713,17 @@ async fn los_campos_desconocidos_se_rechazan() {
     let w = Web::new();
     let owner = w.setup().await;
     let b = json!({ "client": { "firstName": "X", "createdBy": 99 } });
-    let (s, v) = w.call(&Req { cookie: &owner, ..OK }, "POST", "/api/clients", b).await;
+    let (s, v) = w
+        .call(
+            &Req {
+                cookie: &owner,
+                ..OK
+            },
+            "POST",
+            "/api/clients",
+            b,
+        )
+        .await;
     assert_eq!((s.as_u16(), v["error"].is_string()), (422, true));
 }
 
@@ -358,31 +731,82 @@ async fn los_campos_desconocidos_se_rechazan() {
 async fn recien_instalada_no_responde_al_movil() {
     let w = Web::nueva();
     let owner = w.setup().await;
-    let (pc, movil) = (Req { from: PC, cookie: &owner, ..OK }, Req { cookie: &owner, ..OK });
-    for (m, p) in PRIVATE.iter().copied().chain([("GET", "/api/auth/start"), ("POST", "/api/auth/login"), ("POST", "/api/backup/recover"), ("GET", "/")]) {
+    let (pc, movil) = (
+        Req {
+            from: PC,
+            cookie: &owner,
+            ..OK
+        },
+        Req {
+            cookie: &owner,
+            ..OK
+        },
+    );
+    for (m, p) in PRIVATE.iter().copied().chain([
+        ("GET", "/api/auth/start"),
+        ("POST", "/api/auth/login"),
+        ("POST", "/api/backup/recover"),
+        ("GET", "/"),
+    ]) {
         assert_eq!(w.call(&movil, m, p, Value::Null).await.0, 403, "{m} {p}");
     }
-    let set = async |q: &Req<'_>, on: bool| w.call(q, "PUT", "/api/device", json!({ "lan": on })).await;
+    let set =
+        async |q: &Req<'_>, on: bool| w.call(q, "PUT", "/api/device", json!({ "lan": on })).await;
     let (s, v) = set(&pc, true).await;
     assert_eq!((s.as_u16(), &v["lan"]), (200, &json!(true)));
-    assert_eq!(w.call(&movil, "GET", "/api/auth/me", Value::Null).await.0, 200);
-    assert_eq!(set(&movil, false).await.0, 403, "solo se cambia desde el PC");
+    assert_eq!(
+        w.call(&movil, "GET", "/api/auth/me", Value::Null).await.0,
+        200
+    );
+    assert_eq!(
+        set(&movil, false).await.0,
+        403,
+        "solo se cambia desde el PC"
+    );
     set(&pc, false).await;
-    assert_eq!(w.call(&movil, "GET", "/api/auth/me", Value::Null).await.0, 403, "apagarlo corta al instante");
+    assert_eq!(
+        w.call(&movil, "GET", "/api/auth/me", Value::Null).await.0,
+        403,
+        "apagarlo corta al instante"
+    );
     // El ajuste sobrevive a un reinicio.
     set(&pc, true).await;
-    assert_eq!(Store::open(w.dir.path()).unwrap().setting("lan").unwrap().as_deref(), Some("1"));
+    assert_eq!(
+        Store::open(w.dir.path())
+            .unwrap()
+            .setting("lan")
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
 }
 
 #[tokio::test]
 async fn ajustes_del_pc() {
     let w = Web::new();
     let owner = w.setup().await;
-    let pc = Req { from: PC, cookie: &owner, ..OK };
+    let pc = Req {
+        from: PC,
+        cookie: &owner,
+        ..OK
+    };
     let (_, v) = w.call(&pc, "GET", "/api/device", Value::Null).await;
     assert_eq!(v["desktop"], json!({ "autostart": false, "notices": true }));
-    let (_, v) = w.call(&pc, "PUT", "/api/device", json!({ "autostart": true, "notices": false })).await;
-    assert_eq!((&v["desktop"], &v["lan"]), (&json!({ "autostart": true, "notices": false }), &json!(true)));
+    let (_, v) = w
+        .call(
+            &pc,
+            "PUT",
+            "/api/device",
+            json!({ "autostart": true, "notices": false }),
+        )
+        .await;
+    assert_eq!(
+        (&v["desktop"], &v["lan"]),
+        (
+            &json!({ "autostart": true, "notices": false }),
+            &json!(true)
+        )
+    );
 }
 
 #[tokio::test]
@@ -390,7 +814,15 @@ async fn en_el_pc_la_sesion_acaba_al_cerrar_la_app() {
     let w = Web::new();
     w.setup().await;
     let cookie = async |from: &str| {
-        let res = w.raw(&Req { from, ..OK }, "POST", "/api/auth/login", "application/json", json!({ "userId": 1, "pin": PIN }).to_string().into()).await;
+        let res = w
+            .raw(
+                &Req { from, ..OK },
+                "POST",
+                "/api/auth/login",
+                "application/json",
+                json!({ "userId": 1, "pin": PIN }).to_string().into(),
+            )
+            .await;
         res.headers()["set-cookie"].to_str().unwrap().to_owned()
     };
     assert!(!cookie(PC).await.contains("Max-Age"));
@@ -402,14 +834,35 @@ async fn recuperar_una_copia_en_un_pc_nuevo() {
     // PC antiguo, con un cliente y su foto.
     let old = Web::new();
     let owner = old.setup().await;
-    let pc = Req { from: PC, cookie: &owner, ..OK };
-    let (_, c) = old.call(&pc, "POST", "/api/clients", json!({ "client": { "firstName": "Marc" }, "consents": { "photos": true } })).await;
+    let pc = Req {
+        from: PC,
+        cookie: &owner,
+        ..OK
+    };
+    let (_, c) = old
+        .call(
+            &pc,
+            "POST",
+            "/api/clients",
+            json!({ "client": { "firstName": "Marc" }, "consents": { "photos": true } }),
+        )
+        .await;
     let mut jpg = Vec::new();
-    image::RgbImage::new(8, 8).write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+    image::RgbImage::new(8, 8)
+        .write_to(
+            &mut std::io::Cursor::new(&mut jpg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
     let form = |parts: &[(&str, &[u8])]| {
         let mut b = Vec::new();
         for (n, d) in parts {
-            b.extend(format!("--B\r\nContent-Disposition: form-data; name=\"{n}\"; filename=\"x\"\r\n\r\n").bytes());
+            b.extend(
+                format!(
+                    "--B\r\nContent-Disposition: form-data; name=\"{n}\"; filename=\"x\"\r\n\r\n"
+                )
+                .bytes(),
+            );
             b.extend(*d);
             b.extend(b"\r\n");
         }
@@ -417,35 +870,124 @@ async fn recuperar_una_copia_en_un_pc_nuevo() {
         b
     };
     const M: &str = "multipart/form-data; boundary=B";
-    assert_eq!(old.raw(&pc, "POST", &format!("/api/clients/{}/photos", c["id"]), M, form(&[("photo", &jpg)])).await.status(), 200);
-    let phrase = old.call(&pc, "POST", "/api/backup/passphrase", Value::Null).await.1["passphrase"].as_str().unwrap().to_owned();
+    assert_eq!(
+        old.raw(
+            &pc,
+            "POST",
+            &format!("/api/clients/{}/photos", c["id"]),
+            M,
+            form(&[("photo", &jpg)])
+        )
+        .await
+        .status(),
+        200
+    );
+    let phrase = old
+        .call(&pc, "POST", "/api/backup/passphrase", Value::Null)
+        .await
+        .1["passphrase"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     old.call(&pc, "POST", "/api/backup", Value::Null).await;
-    let file = std::fs::read(std::fs::read_dir(old.dir.path().join("copias")).unwrap().next().unwrap().unwrap().path()).unwrap();
+    let file = std::fs::read(
+        std::fs::read_dir(old.dir.path().join("copias"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path(),
+    )
+    .unwrap();
 
     let new = Web::new();
     let go = async |from: &str, phrase: &str, file: &[u8]| {
-        new.raw(&Req { from, ..OK }, "POST", "/api/backup/recover", M, form(&[("phrase", phrase.as_bytes()), ("file", file)])).await.status().as_u16()
+        new.raw(
+            &Req { from, ..OK },
+            "POST",
+            "/api/backup/recover",
+            M,
+            form(&[("phrase", phrase.as_bytes()), ("file", file)]),
+        )
+        .await
+        .status()
+        .as_u16()
     };
-    let left = || std::fs::read_dir(new.dir.path()).unwrap().filter(|e| {
-        let n = e.as_ref().unwrap().file_name().into_string().unwrap();
-        n.starts_with("subida-") || n.starts_with("recuperar-")
-    }).count();
+    let left = || {
+        std::fs::read_dir(new.dir.path())
+            .unwrap()
+            .filter(|e| {
+                let n = e.as_ref().unwrap().file_name().into_string().unwrap();
+                n.starts_with("subida-") || n.starts_with("recuperar-")
+            })
+            .count()
+    };
     assert_eq!(go(MOVIL, &phrase, &file).await, 403);
     assert_eq!(go(PC, "otra-frase", &file).await, 422);
     assert_eq!(go(PC, &phrase, &file[..file.len() - 20]).await, 422);
     assert_eq!(go(PC, &phrase, b"nada").await, 422);
-    let start = async || new.call(&Req { from: PC, ..OK }, "GET", "/api/auth/start", Value::Null).await.1["needsSetup"].clone();
-    assert_eq!((start().await, new.secrets.passphrase().unwrap(), left()), (json!(true), None, 0), "un fallo no deja rastro");
+    let start = async || {
+        new.call(
+            &Req { from: PC, ..OK },
+            "GET",
+            "/api/auth/start",
+            Value::Null,
+        )
+        .await
+        .1["needsSetup"]
+            .clone()
+    };
+    assert_eq!(
+        (start().await, new.secrets.passphrase().unwrap(), left()),
+        (json!(true), None, 0),
+        "un fallo no deja rastro"
+    );
 
     assert_eq!(go(PC, &phrase.to_uppercase(), &file).await, 200);
-    assert_eq!((start().await, new.secrets.passphrase().unwrap(), left()), (json!(false), Some(phrase.clone()), 0));
-    assert_eq!(new.call(&pc, "GET", "/api/auth/me", Value::Null).await.0, 401, "las sesiones del PC antiguo no valen");
-    let cookie = new.session(PC, "/api/auth/login", json!({ "userId": 1, "pin": PIN })).await;
-    let q = Req { from: PC, cookie: &cookie, ..OK };
-    let (_, v) = new.call(&q, "GET", &format!("/api/clients/{}", c["id"]), Value::Null).await;
-    assert_eq!((&v["client"]["firstName"], v["photos"].as_array().unwrap().len()), (&json!("Marc"), 1));
-    assert_eq!(new.raw(&q, "GET", &format!("/api/photos/{}", v["photos"][0]["id"]), "", vec![]).await.status(), 200);
-    assert_eq!(new.call(&q, "POST", "/api/backup", Value::Null).await.0, 200, "las copias siguen");
+    assert_eq!(
+        (start().await, new.secrets.passphrase().unwrap(), left()),
+        (json!(false), Some(phrase.clone()), 0)
+    );
+    assert_eq!(
+        new.call(&pc, "GET", "/api/auth/me", Value::Null).await.0,
+        401,
+        "las sesiones del PC antiguo no valen"
+    );
+    let cookie = new
+        .session(PC, "/api/auth/login", json!({ "userId": 1, "pin": PIN }))
+        .await;
+    let q = Req {
+        from: PC,
+        cookie: &cookie,
+        ..OK
+    };
+    let (_, v) = new
+        .call(&q, "GET", &format!("/api/clients/{}", c["id"]), Value::Null)
+        .await;
+    assert_eq!(
+        (
+            &v["client"]["firstName"],
+            v["photos"].as_array().unwrap().len()
+        ),
+        (&json!("Marc"), 1)
+    );
+    assert_eq!(
+        new.raw(
+            &q,
+            "GET",
+            &format!("/api/photos/{}", v["photos"][0]["id"]),
+            "",
+            vec![]
+        )
+        .await
+        .status(),
+        200
+    );
+    assert_eq!(
+        new.call(&q, "POST", "/api/backup", Value::Null).await.0,
+        200,
+        "las copias siguen"
+    );
     // Ya configurada: no se puede pisar.
     assert_eq!(go(PC, &phrase, &file).await, 409);
 }

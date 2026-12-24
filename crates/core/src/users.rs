@@ -23,7 +23,11 @@ impl Role {
     }
     /// Un valor desconocido recibe el papel con menos permisos.
     fn parse(s: &str) -> Role {
-        if s == "owner" { Role::Owner } else { Role::Barber }
+        if s == "owner" {
+            Role::Owner
+        } else {
+            Role::Barber
+        }
     }
 }
 
@@ -40,7 +44,11 @@ impl Actor {
         self.role == Role::Owner
     }
     pub(crate) fn require_owner(&self) -> Result<()> {
-        if self.is_owner() { Ok(()) } else { Err(Error::OwnerOnly) }
+        if self.is_owner() {
+            Ok(())
+        } else {
+            Err(Error::OwnerOnly)
+        }
     }
 }
 
@@ -77,19 +85,35 @@ pub fn hash_pin(pin: &str) -> Result<String> {
     if !valid_pin(pin) {
         return Err(Error::invalid("El PIN debe tener 6 números."));
     }
-    if pin.bytes().all(|b| b == pin.as_bytes()[0]) || "0123456789".contains(pin) || "9876543210".contains(pin) {
-        return Err(Error::invalid("Ese PIN es demasiado fácil. Evita números repetidos o seguidos."));
+    if pin.bytes().all(|b| b == pin.as_bytes()[0])
+        || "0123456789".contains(pin)
+        || "9876543210".contains(pin)
+    {
+        return Err(Error::invalid(
+            "Ese PIN es demasiado fácil. Evita números repetidos o seguidos.",
+        ));
     }
-    Ok(Argon2::default().hash_password(pin.as_bytes()).map_err(Error::internal)?.to_string())
+    Ok(Argon2::default()
+        .hash_password(pin.as_bytes())
+        .map_err(Error::internal)?
+        .to_string())
 }
 
 /// Lento a propósito. Con `None` (usuario inexistente o de baja) hace el mismo trabajo y devuelve `false`,
 /// para no revelar por el tiempo de respuesta quién existe.
 pub fn verify_pin(pin: &str, hash: Option<&str>) -> bool {
     static DUMMY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    let dummy = DUMMY.get_or_init(|| Argon2::default().hash_password(b"nunca-coincide").expect("hash").to_string());
-    let ok = PasswordHash::new(hash.unwrap_or(dummy))
-        .is_ok_and(|h| Argon2::default().verify_password(pin.as_bytes(), &h).is_ok());
+    let dummy = DUMMY.get_or_init(|| {
+        Argon2::default()
+            .hash_password(b"nunca-coincide")
+            .expect("hash")
+            .to_string()
+    });
+    let ok = PasswordHash::new(hash.unwrap_or(dummy)).is_ok_and(|h| {
+        Argon2::default()
+            .verify_password(pin.as_bytes(), &h)
+            .is_ok()
+    });
     ok && hash.is_some()
 }
 
@@ -105,7 +129,13 @@ fn clean_name(name: &str) -> Result<String> {
     Ok(name.to_owned())
 }
 
-fn insert_user(conn: &Connection, now: &str, name: &str, role: Role, pin_hash: &str) -> Result<i64> {
+fn insert_user(
+    conn: &Connection,
+    now: &str,
+    name: &str,
+    role: Role,
+    pin_hash: &str,
+) -> Result<i64> {
     let n = conn.execute(
         "INSERT INTO users (name, role, pin_hash, created_at) VALUES (?,?,?,?) ON CONFLICT (name) DO NOTHING",
         params![clean_name(name)?, role.as_str(), pin_hash, now],
@@ -118,14 +148,17 @@ fn insert_user(conn: &Connection, now: &str, name: &str, role: Role, pin_hash: &
 
 impl Store {
     pub fn needs_setup(&self) -> Result<bool> {
-        Ok(self.conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM users)", [], |r| r.get(0))?)
+        Ok(self
+            .conn
+            .query_row("SELECT NOT EXISTS (SELECT 1 FROM users)", [], |r| r.get(0))?)
     }
 
     /// Primera configuración. Solo funciona mientras no exista ningún usuario.
     pub fn create_first_owner(&mut self, name: &str, pin_hash: &str) -> Result<i64> {
         let now = self.now_iso();
         let tx = self.conn.transaction()?;
-        let empty: bool = tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM users)", [], |r| r.get(0))?;
+        let empty: bool =
+            tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM users)", [], |r| r.get(0))?;
         if !empty {
             return Err(Error::Conflict("La app ya está configurada.".into()));
         }
@@ -137,15 +170,26 @@ impl Store {
 
     /// Pantalla de entrada: solo nombres, sin papel ni usuarios de baja.
     pub fn login_names(&self) -> Result<Vec<UserName>> {
-        let mut st = self.conn.prepare("SELECT id, name FROM users WHERE active = 1 ORDER BY role = 'barber', name")?;
-        let rows = st.query_map([], |r| Ok(UserName { id: r.get(0)?, name: r.get(1)? }))?;
+        let mut st = self.conn.prepare(
+            "SELECT id, name FROM users WHERE active = 1 ORDER BY role = 'barber', name",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok(UserName {
+                id: r.get(0)?,
+                name: r.get(1)?,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn pin_hash_of(&self, user_id: i64) -> Result<Option<String>> {
         Ok(self
             .conn
-            .query_row("SELECT pin_hash FROM users WHERE id = ? AND active = 1", [user_id], |r| r.get(0))
+            .query_row(
+                "SELECT pin_hash FROM users WHERE id = ? AND active = 1",
+                [user_id],
+                |r| r.get(0),
+            )
             .optional()?)
     }
 
@@ -163,17 +207,36 @@ impl Store {
             .ok_or(Error::Unauthenticated)?;
         let token = hex::encode(rand::random::<[u8; 32]>());
         let now = self.now();
-        self.conn.execute("DELETE FROM sessions WHERE expires_at <= ?", [iso(now)])?;
+        self.conn
+            .execute("DELETE FROM sessions WHERE expires_at <= ?", [iso(now)])?;
         self.conn.execute(
             "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)",
-            params![token_hash(&token), user_id, iso(now + Duration::hours(SESSION_HOURS))],
+            params![
+                token_hash(&token),
+                user_id,
+                iso(now + Duration::hours(SESSION_HOURS))
+            ],
         )?;
-        audit(&self.conn, &iso(now), Some(user_id), "login", "user", Some(user_id))?;
+        audit(
+            &self.conn,
+            &iso(now),
+            Some(user_id),
+            "login",
+            "user",
+            Some(user_id),
+        )?;
         Ok((token, actor))
     }
 
     pub fn record_failed_login(&self, user_id: i64) -> Result<()> {
-        audit(&self.conn, &self.now_iso(), None, "login_failed", "user", Some(user_id))
+        audit(
+            &self.conn,
+            &self.now_iso(),
+            None,
+            "login_failed",
+            "user",
+            Some(user_id),
+        )
     }
 
     pub fn resolve_session(&self, token: &str) -> Result<Actor> {
@@ -189,7 +252,10 @@ impl Store {
     }
 
     pub fn close_session(&self, token: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM sessions WHERE token_hash = ?", [token_hash(token)])?;
+        self.conn.execute(
+            "DELETE FROM sessions WHERE token_hash = ?",
+            [token_hash(token)],
+        )?;
         Ok(())
     }
 
@@ -200,9 +266,16 @@ impl Store {
 
     pub fn users(&self, actor: &Actor) -> Result<Vec<UserRow>> {
         actor.require_owner()?;
-        let mut st = self.conn.prepare("SELECT id, name, role, active FROM users ORDER BY active DESC, role = 'barber', name")?;
+        let mut st = self.conn.prepare(
+            "SELECT id, name, role, active FROM users ORDER BY active DESC, role = 'barber', name",
+        )?;
         let rows = st.query_map([], |r| {
-            Ok(UserRow { id: r.get(0)?, name: r.get(1)?, role: Role::parse(&r.get::<_, String>(2)?), active: r.get(3)? })
+            Ok(UserRow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                role: Role::parse(&r.get::<_, String>(2)?),
+                active: r.get(3)?,
+            })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -217,17 +290,31 @@ impl Store {
         Ok(id)
     }
 
-    pub fn update_user(&mut self, actor: &Actor, id: i64, active: Option<bool>, pin_hash: Option<&str>) -> Result<()> {
+    pub fn update_user(
+        &mut self,
+        actor: &Actor,
+        id: i64,
+        active: Option<bool>,
+        pin_hash: Option<&str>,
+    ) -> Result<()> {
         actor.require_owner()?;
         let now = self.now_iso();
         let tx = self.conn.transaction()?;
-        let role: Option<String> = tx.query_row("SELECT role FROM users WHERE id = ?", [id], |r| r.get(0)).optional()?;
+        let role: Option<String> = tx
+            .query_row("SELECT role FROM users WHERE id = ?", [id], |r| r.get(0))
+            .optional()?;
         let role = role.ok_or(Error::NotFound("No se encuentra a esa persona."))?;
         if let Some(on) = active {
             tx.execute("UPDATE users SET active = ? WHERE id = ?", params![on, id])?;
-            let owners: i64 = tx.query_row("SELECT count(*) FROM users WHERE role = 'owner' AND active = 1", [], |r| r.get(0))?;
+            let owners: i64 = tx.query_row(
+                "SELECT count(*) FROM users WHERE role = 'owner' AND active = 1",
+                [],
+                |r| r.get(0),
+            )?;
             if role == "owner" && owners == 0 {
-                return Err(Error::Conflict("No se puede dar de baja al único responsable.".into()));
+                return Err(Error::Conflict(
+                    "No se puede dar de baja al único responsable.".into(),
+                ));
             }
         }
         if let Some(h) = pin_hash {
@@ -236,7 +323,11 @@ impl Store {
         if pin_hash.is_some() || active == Some(false) {
             tx.execute("DELETE FROM sessions WHERE user_id = ?", [id])?;
         }
-        let action = if active == Some(false) { "user_deactivate" } else { "user_update" };
+        let action = if active == Some(false) {
+            "user_deactivate"
+        } else {
+            "user_update"
+        };
         audit(&tx, &now, Some(actor.id), action, "user", Some(id))?;
         tx.commit()?;
         Ok(())
@@ -244,5 +335,9 @@ impl Store {
 }
 
 fn actor_row(r: &rusqlite::Row) -> rusqlite::Result<Actor> {
-    Ok(Actor { id: r.get(0)?, name: r.get(1)?, role: Role::parse(&r.get::<_, String>(2)?) })
+    Ok(Actor {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        role: Role::parse(&r.get::<_, String>(2)?),
+    })
 }

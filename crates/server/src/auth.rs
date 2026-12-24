@@ -23,7 +23,10 @@ const MAX_PER_IP: usize = 15;
 #[derive(PartialEq, Eq, Hash, Clone, Copy)]
 enum Key {
     /// El PC lleva su propia cuenta: alguien en el WiFi no puede dejar fuera al responsable.
-    User { id: i64, from_pc: bool },
+    User {
+        id: i64,
+        from_pc: bool,
+    },
     Ip(IpAddr),
 }
 
@@ -39,9 +42,24 @@ impl Attempts {
             v.retain(|t| now.duration_since(*t) < WINDOW);
             !v.is_empty()
         });
-        let keys = [(Key::User { id: user, from_pc: is_loopback(&addr) }, MAX_PER_USER), (Key::Ip(addr.ip()), MAX_PER_IP)];
-        if keys.iter().any(|(k, max)| map.get(k).is_some_and(|v| v.len() >= *max)) {
-            return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "Demasiados intentos. Espera 5 minutos."));
+        let keys = [
+            (
+                Key::User {
+                    id: user,
+                    from_pc: is_loopback(&addr),
+                },
+                MAX_PER_USER,
+            ),
+            (Key::Ip(addr.ip()), MAX_PER_IP),
+        ];
+        if keys
+            .iter()
+            .any(|(k, max)| map.get(k).is_some_and(|v| v.len() >= *max))
+        {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Demasiados intentos. Espera 5 minutos.",
+            ));
         }
         for (k, _) in keys {
             map.entry(k).or_default().push(now);
@@ -53,7 +71,10 @@ impl Attempts {
     /// recuperan intentos para probar los de otros.
     fn success(&self, user: i64, addr: SocketAddr) {
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        map.remove(&Key::User { id: user, from_pc: is_loopback(&addr) });
+        map.remove(&Key::User {
+            id: user,
+            from_pc: is_loopback(&addr),
+        });
         if let Some(v) = map.get_mut(&Key::Ip(addr.ip())) {
             v.pop();
         }
@@ -75,7 +96,9 @@ pub(crate) struct Auth(pub Actor);
 impl FromRequestParts<App> for Auth {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, app: &App) -> Result<Self, ApiError> {
-        let token = token(&parts.headers).ok_or(Error::Unauthenticated)?.to_owned();
+        let token = token(&parts.headers)
+            .ok_or(Error::Unauthenticated)?
+            .to_owned();
         app.with(move |s| s.resolve_session(&token)).await.map(Auth)
     }
 }
@@ -88,7 +111,10 @@ impl FromRequestParts<App> for FromPc {
     async fn from_request_parts(parts: &mut Parts, _: &App) -> Result<Self, ApiError> {
         match parts.extensions.get::<ConnectInfo<SocketAddr>>() {
             Some(c) if is_loopback(&c.0) => Ok(FromPc),
-            _ => Err(ApiError::new(StatusCode::FORBIDDEN, "Esto solo se puede hacer desde el PC de la barbería.")),
+            _ => Err(ApiError::new(
+                StatusCode::FORBIDDEN,
+                "Esto solo se puede hacer desde el PC de la barbería.",
+            )),
         }
     }
 }
@@ -99,7 +125,12 @@ pub(crate) async fn hash(app: &App, pin: String) -> Result<String, ApiError> {
 }
 
 /// En el PC la sesión acaba al cerrar la app: quien lo encienda después tiene que poner su PIN.
-async fn start_session(app: &App, user: i64, hash: String, from_pc: bool) -> Result<impl IntoResponse + use<>, ApiError> {
+async fn start_session(
+    app: &App,
+    user: i64,
+    hash: String,
+    from_pc: bool,
+) -> Result<impl IntoResponse + use<>, ApiError> {
     let (token, actor) = app.with(move |s| s.open_session(user, &hash)).await?;
     let mut cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/");
     if !from_pc {
@@ -110,8 +141,12 @@ async fn start_session(app: &App, user: i64, hash: String, from_pc: bool) -> Res
 
 /// Antes de entrar: si hay que configurar la app, y los nombres para elegir.
 pub(crate) async fn start(State(app): State<App>) -> Result<impl IntoResponse, ApiError> {
-    let (setup, users) = app.with(|s| Ok((s.needs_setup()?, s.login_names()?))).await?;
-    Ok(Json(serde_json::json!({ "needsSetup": setup, "users": users })))
+    let (setup, users) = app
+        .with(|s| Ok((s.needs_setup()?, s.login_names()?)))
+        .await?;
+    Ok(Json(
+        serde_json::json!({ "needsSetup": setup, "users": users }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -121,7 +156,11 @@ pub(crate) struct Setup {
     pin: String,
 }
 
-pub(crate) async fn setup(State(app): State<App>, _: FromPc, Body(b): Body<Setup>) -> Result<impl IntoResponse, ApiError> {
+pub(crate) async fn setup(
+    State(app): State<App>,
+    _: FromPc,
+    Body(b): Body<Setup>,
+) -> Result<impl IntoResponse, ApiError> {
     let hash = hash(&app, b.pin).await?;
     let h = hash.clone();
     let id = app.with(move |s| s.create_first_owner(&b.name, &h)).await?;
@@ -144,7 +183,14 @@ pub(crate) async fn login(
     let hash = app.with(move |s| s.pin_hash_of(b.user_id)).await?;
     let verified = {
         let _slot = app.pin_slots.acquire().await.map_err(Error::internal)?;
-        blocking(move || Ok(if verify_pin(&b.pin, hash.as_deref()) { hash } else { None })).await?
+        blocking(move || {
+            Ok(if verify_pin(&b.pin, hash.as_deref()) {
+                hash
+            } else {
+                None
+            })
+        })
+        .await?
     };
     let Some(hash) = verified else {
         app.with(move |s| s.record_failed_login(b.user_id)).await?;
@@ -154,11 +200,20 @@ pub(crate) async fn login(
     start_session(&app, b.user_id, hash, is_loopback(&addr)).await
 }
 
-pub(crate) async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse, ApiError> {
+pub(crate) async fn logout(
+    State(app): State<App>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
     if let Some(t) = token(&headers).map(str::to_owned) {
         app.with(move |s| s.close_session(&t)).await?;
     }
-    Ok(([(header::SET_COOKIE, format!("{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"))], StatusCode::NO_CONTENT))
+    Ok((
+        [(
+            header::SET_COOKIE,
+            format!("{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"),
+        )],
+        StatusCode::NO_CONTENT,
+    ))
 }
 
 pub(crate) async fn me(Auth(actor): Auth) -> Json<Actor> {
