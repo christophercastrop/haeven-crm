@@ -76,6 +76,19 @@ pub const TRAITS: &[TraitDef] = &[
     TraitDef { key: "precaucion", label: "Aviso", multi: false, options: &["Consultar antes del servicio"], free_text: false },
 ];
 
+const fn choice(key: &'static str, label: &'static str, options: &'static [&'static str]) -> TraitDef {
+    TraitDef { key, label, multi: false, options, free_text: false }
+}
+
+/// Cómo se hizo el corte, para que otro barbero pueda repetirlo. Cambiar esta lista no altera lo guardado.
+pub const RECIPE: &[TraitDef] = &[
+    choice("lados", "Lados", &["0", "0,5", "1", "1,5", "2", "3", "4", "Tijera"]),
+    choice("degradado", "Degradado", &["Sin degradado", "Bajo", "Medio", "Alto"]),
+    choice("arriba", "Arriba", &["Máquina", "Tijera", "Solo repasar"]),
+    choice("nuca", "Nuca", &["Recta", "Redonda", "Difuminada"]),
+    choice("barba", "Barba", &["Perfilada", "Rebajada", "A navaja"]),
+];
+
 pub const TRAIT_MAX_CHARS: usize = 60;
 
 /// Cambia cuando cambia el texto que se le lee al cliente.
@@ -86,10 +99,29 @@ pub const PAYMENT_METHODS: &[(&str, &str)] = &[
     ("card", "Tarjeta"),
     ("cash", "Efectivo"),
     ("bizum", "Bizum"),
-    ("subscription", "Suscripción"),
-    ("voucher", "Bono"),
     ("other", "Otro"),
 ];
+
+/// Qué trabajo es. Decide qué visita cuenta como «último corte» y qué receta se pide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceKind {
+    Cut,
+    Beard,
+    Both,
+    Other,
+}
+
+impl ServiceKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            ServiceKind::Cut => "cut",
+            ServiceKind::Beard => "beard",
+            ServiceKind::Both => "both",
+            ServiceKind::Other => "other",
+        }
+    }
+}
 
 /// Servicio tal como llega de un archivo de catálogo.
 #[derive(Debug, Clone, Deserialize)]
@@ -102,6 +134,9 @@ pub struct ServiceInput {
     pub price_eur: f64,
     #[serde(default = "one")]
     pub sessions: i64,
+    /// Sin indicar: «otro» si es nuevo, y se respeta el que ya tuviera si existía.
+    #[serde(default)]
+    pub kind: Option<ServiceKind>,
 }
 
 fn one() -> i64 {

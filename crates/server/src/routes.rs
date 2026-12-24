@@ -4,7 +4,7 @@ use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, patch, post, put};
 use axum::{Json, Router, middleware};
-use haeven_core::catalog::{CONSENT_TEXT_VERSION, PAYMENT_METHODS, ServiceInput, TRAIT_MAX_CHARS, TRAITS, example_catalog};
+use haeven_core::catalog::{CONSENT_TEXT_VERSION, PAYMENT_METHODS, RECIPE, ServiceInput, TRAIT_MAX_CHARS, TRAITS, example_catalog};
 use haeven_core::clients::{ClientInput, ConsentKind, Consents, Traits};
 use haeven_core::photos::{MAX_UPLOAD_BYTES, process_photo};
 use haeven_core::users::UserPatch;
@@ -35,6 +35,8 @@ pub fn router(app: App) -> Router {
         .route("/clients/{id}/traits", put(update_traits))
         .route("/clients/{id}/consents/{kind}", put(set_consent))
         .route("/clients/{id}/visits", post(create_visit))
+        .route("/clients/{id}/topics/done", post(finish_topics))
+        .route("/visits/{id}", put(update_visit).delete(delete_visit))
         .route("/clients/{id}/photos", post(upload_photo).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES + 64 * 1024)))
         .route("/clients/{id}/export", get(export_client))
         .route("/photos/{id}", get(photo).delete(delete_photo))
@@ -65,7 +67,7 @@ async fn meta(State(app): State<App>, Auth(_): Auth) -> Res {
     let (services, team) = app.with(|s| Ok((s.services(false)?, s.team()?))).await?;
     let pay: Vec<Value> = PAYMENT_METHODS.iter().map(|(k, l)| json!({ "key": k, "label": l })).collect();
     Ok(Json(json!({
-        "traits": TRAITS, "traitMaxChars": TRAIT_MAX_CHARS, "paymentMethods": pay,
+        "traits": TRAITS, "traitMaxChars": TRAIT_MAX_CHARS, "recipe": RECIPE, "paymentMethods": pay,
         "consentTextVersion": CONSENT_TEXT_VERSION, "services": services, "team": team,
     })))
 }
@@ -156,6 +158,21 @@ async fn set_consent(
 
 async fn create_visit(State(app): State<App>, Auth(a): Auth, Path(id): Path<i64>, Body(b): Body<VisitInput>) -> Res {
     app.with(move |s| s.create_visit(&a, id, &b)).await.map(id_json)
+}
+
+async fn update_visit(State(app): State<App>, Auth(a): Auth, Path(id): Path<i64>, Body(b): Body<VisitInput>) -> Res<StatusCode> {
+    app.with(move |s| s.update_visit(&a, id, &b)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_visit(State(app): State<App>, Auth(a): Auth, Path(id): Path<i64>) -> Res<StatusCode> {
+    app.with(move |s| s.delete_visit(&a, id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn finish_topics(State(app): State<App>, Auth(a): Auth, Path(id): Path<i64>) -> Res<StatusCode> {
+    app.with(move |s| s.finish_topics(&a, id)).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn export_client(State(app): State<App>, Auth(a): Auth, Path(id): Path<i64>) -> Res<impl IntoResponse> {

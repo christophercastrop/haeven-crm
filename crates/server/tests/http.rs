@@ -110,6 +110,9 @@ const PRIVATE: &[(&str, &str)] = &[
     ("PUT", "/api/clients/1/traits"),
     ("PUT", "/api/clients/1/consents/photos"),
     ("POST", "/api/clients/1/visits"),
+    ("POST", "/api/clients/1/topics/done"),
+    ("PUT", "/api/visits/1"),
+    ("DELETE", "/api/visits/1"),
     ("POST", "/api/clients/1/photos"),
     ("GET", "/api/clients/1/export"),
     ("GET", "/api/photos/1"),
@@ -178,6 +181,7 @@ async fn el_barbero_no_entra_en_rutas_del_responsable() {
         ("PUT", "/api/backup/folder", json!({ "path": "/tmp" })),
         ("GET", "/api/clients/1/export", Value::Null),
         ("DELETE", "/api/clients/1", Value::Null),
+        ("DELETE", "/api/visits/1", Value::Null),
     ] {
         assert_eq!(w.call(&q, m, p, b).await.0, 403, "{m} {p}");
     }

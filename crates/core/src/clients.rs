@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::{CONSENT_TEXT_VERSION, TRAIT_MAX_CHARS, TRAITS};
 use crate::db::{audit, iso, parse_iso};
 use crate::photos::{PhotoRow, remove_files};
-use crate::visits::{Visit, visits_of};
+use crate::visits::{Visit, last_cut_of, visits_of};
 use crate::{Actor, Error, Result, Store};
 
 pub type Traits = BTreeMap<String, Vec<String>>;
@@ -27,6 +27,9 @@ pub struct ClientInput {
     pub email: Option<String>,
     #[serde(default)]
     pub notes: Option<String>,
+    /// Ya venía antes de estrenar la app: no es su «primera vez». Sin indicar, no cambia.
+    #[serde(default)]
+    pub known_before: Option<bool>,
 }
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize)]
@@ -81,6 +84,7 @@ pub struct ClientRow {
     pub phone: Option<String>,
     pub email: Option<String>,
     pub notes: Option<String>,
+    pub known_before: bool,
     /// Permisos utilizables ahora: concedidos y sin retirada pendiente.
     pub consents: Consents,
     /// Retiradas pendientes de que las ejecute el responsable.
@@ -110,6 +114,9 @@ pub struct ClientView {
     pub visit_count: i64,
     pub days_since_last_visit: Option<i64>,
     pub avg_interval_days: Option<i64>,
+    /// Último corte o barba, aunque después haya venido a otra cosa.
+    pub last_cut: Option<Visit>,
+    pub pending_topic: Option<String>,
     /// Primera cita de hoy sin cerrar: registrar la visita sin ella la dejaría abierta.
     pub open_appointment: Option<OpenAppointment>,
 }
@@ -120,6 +127,7 @@ pub struct OpenAppointment {
     pub id: i64,
     pub starts_at: String,
     pub service_id: Option<i64>,
+    pub barber_id: Option<i64>,
 }
 
 fn text(v: &Option<String>, max: usize, what: &str) -> Result<Option<String>> {
@@ -189,7 +197,7 @@ const CLIENT_COLS: &str = "c.id, c.first_name, c.last_name, c.phone, c.email, c.
     EXISTS (SELECT 1 FROM consent_withdrawals w WHERE w.client_id = c.id AND w.kind = 'profile'),
     EXISTS (SELECT 1 FROM consent_withdrawals w WHERE w.client_id = c.id AND w.kind = 'photos'),
     EXISTS (SELECT 1 FROM consent_withdrawals w WHERE w.client_id = c.id AND w.kind = 'contact'),
-    c.created_at";
+    c.created_at, c.known_before";
 
 pub(crate) fn get_client(conn: &Connection, id: i64) -> Result<Option<ClientRow>> {
     Ok(conn
@@ -209,6 +217,7 @@ pub(crate) fn get_client(conn: &Connection, id: i64) -> Result<Option<ClientRow>
                 },
                 withdrawals: w,
                 created_at: r.get(12)?,
+                known_before: r.get(13)?,
             })
         })
         .optional()?)
@@ -260,16 +269,21 @@ pub(crate) fn save_traits(tx: &Transaction, client: &ClientRow, traits: &Traits)
 impl Store {
     /// Un barbero (quizá temporal) solo alcanza fichas con relación de trabajo actual: cita hoy, alta suya
     /// o visita suya en las últimas 24 h. Así no puede recorrer la base de clientes.
-    fn can_access(&self, actor: &Actor, client_id: i64) -> Result<bool> {
+    /// Las citas creadas por barberos no dan acceso a nadie: si lo dieran, uno solo (o dos turnándose) podría
+    /// renovárselo sin fin.
+    pub(crate) fn can_access(&self, actor: &Actor, client_id: i64) -> Result<bool> {
         if actor.is_owner() {
             return Ok(true);
         }
         let (from, to) = self.day_range(self.today())?;
         let since = iso(self.now() - Duration::hours(24));
         Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM appointments WHERE client_id = ?1 AND status <> 'cancelled' AND starts_at >= ?2 AND starts_at < ?3)
+            "SELECT EXISTS (SELECT 1 FROM appointments WHERE client_id = ?1 AND status <> 'cancelled' AND starts_at >= ?2 AND starts_at < ?3
+                                    AND (created_by IS NULL OR created_by IN (SELECT id FROM users WHERE role = 'owner')))
                  OR EXISTS (SELECT 1 FROM clients WHERE id = ?1 AND created_by = ?4 AND created_at >= ?5)
-                 OR EXISTS (SELECT 1 FROM visits WHERE client_id = ?1 AND created_by = ?4 AND created_at >= ?5)",
+                 OR EXISTS (SELECT 1 FROM visits v JOIN appointments a ON a.id = v.appointment_id
+                             WHERE v.client_id = ?1 AND v.created_by = ?4 AND v.created_at >= ?5
+                               AND (a.created_by IS NULL OR a.created_by IN (SELECT id FROM users WHERE role = 'owner')))",
             params![client_id, from, to, actor.id, since],
             |r| r.get(0),
         )?)
@@ -322,12 +336,12 @@ impl Store {
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT INTO clients (first_name, last_name, phone, email, notes, search_name, consent_profile_at, consent_photos_at,
-                                  consent_contact_at, consent_text_version, created_by, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?12)",
+                                  consent_contact_at, consent_text_version, created_by, created_at, updated_at, known_before)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?12,?13)",
             params![
                 c.first_name, c.last_name, c.phone, c.email, c.notes, c.search_name,
                 at(consents.profile), at(consents.photos), at(consents.contact),
-                any.then_some(CONSENT_TEXT_VERSION), actor.id, now
+                any.then_some(CONSENT_TEXT_VERSION), actor.id, now, input.known_before.unwrap_or(false)
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -354,16 +368,27 @@ impl Store {
         let open_appointment = self
             .conn
             .query_row(
-                "SELECT id, starts_at, service_id FROM appointments
+                "SELECT id, starts_at, service_id, barber_id FROM appointments
                  WHERE client_id = ? AND status = 'booked' AND starts_at >= ? AND starts_at < ? ORDER BY starts_at LIMIT 1",
                 params![id, from, to],
-                |r| Ok(OpenAppointment { id: r.get(0)?, starts_at: r.get(1)?, service_id: r.get(2)? }),
+                |r| Ok(OpenAppointment { id: r.get(0)?, starts_at: r.get(1)?, service_id: r.get(2)?, barber_id: r.get(3)? }),
+            )
+            .optional()?;
+        let pending_topic = self
+            .conn
+            .query_row(
+                "SELECT next_topic FROM visits WHERE client_id = ? AND next_topic IS NOT NULL AND topic_done_at IS NULL
+                 ORDER BY visited_at DESC, id DESC LIMIT 1",
+                [id],
+                |r| r.get(0),
             )
             .optional()?;
         Ok(ClientView {
             open_appointment,
+            pending_topic,
+            last_cut: last_cut_of(&self.conn, id, actor, self.now())?,
             traits: traits_of(&self.conn, id)?,
-            visits: visits_of(&self.conn, id, actor, 30)?,
+            visits: visits_of(&self.conn, id, actor, 30, self.now())?,
             photos: self.photos_of(id)?,
             visit_count: n,
             days_since_last_visit,
@@ -381,8 +406,9 @@ impl Store {
         let now = self.now_iso();
         let tx = self.conn.transaction()?;
         tx.execute(
-            "UPDATE clients SET first_name=?, last_name=?, phone=?, email=?, notes=?, search_name=?, updated_at=? WHERE id=?",
-            params![c.first_name, c.last_name, c.phone, c.email, c.notes, c.search_name, now, id],
+            "UPDATE clients SET first_name=?, last_name=?, phone=?, email=?, notes=?, search_name=?, updated_at=?,
+                                known_before=coalesce(?, known_before) WHERE id=?",
+            params![c.first_name, c.last_name, c.phone, c.email, c.notes, c.search_name, now, input.known_before, id],
         )?;
         audit(&tx, &now, Some(actor.id), "client_update", "client", Some(id))?;
         tx.commit()?;
@@ -397,6 +423,17 @@ impl Store {
         audit(&tx, &now, Some(actor.id), "traits_update", "client", Some(id))?;
         tx.commit()?;
         traits_of(&self.conn, id)
+    }
+
+    /// «Ya lo hemos hablado»: los temas apuntados dejan de salir en el resumen.
+    pub fn finish_topics(&mut self, actor: &Actor, id: i64) -> Result<()> {
+        self.accessible(actor, id)?;
+        let now = self.now_iso();
+        let tx = self.conn.transaction()?;
+        tx.execute("UPDATE visits SET topic_done_at = ? WHERE client_id = ? AND next_topic IS NOT NULL AND topic_done_at IS NULL", params![now, id])?;
+        audit(&tx, &now, Some(actor.id), "topic_done", "client", Some(id))?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Conceder o retirar un permiso. Retirarlo borra datos sin vuelta atrás, así que solo lo ejecuta el
@@ -488,7 +525,7 @@ impl Store {
         audit(&self.conn, &self.now_iso(), Some(actor.id), "client_export", "client", Some(id))?;
         Ok(serde_json::json!({
             "exportedAt": self.now_iso(), "client": client, "consentDates": consents, "preferences": traits_of(&self.conn, id)?,
-            "appointments": appointments, "visits": visits_of(&self.conn, id, actor, i64::MAX)?, "photos": photos,
+            "appointments": appointments, "visits": visits_of(&self.conn, id, actor, i64::MAX, self.now())?, "photos": photos,
         }))
     }
 

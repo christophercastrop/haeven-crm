@@ -64,7 +64,7 @@ impl Shop {
 
 fn input(name: &str) -> ClientInput {
     let (f, l) = name.split_once(' ').map_or((name, None), |(f, l)| (f, Some(l.to_owned())));
-    ClientInput { first_name: f.into(), last_name: l, phone: None, email: None, notes: None }
+    ClientInput { first_name: f.into(), last_name: l, phone: None, email: None, notes: None, known_before: None }
 }
 fn appt(client_id: i64, at: DateTime<Utc>) -> AppointmentInput {
     AppointmentInput { client_id, starts_at: at.to_rfc3339(), service_id: None, barber_id: None }
@@ -73,6 +73,8 @@ fn visit(req: &str) -> VisitInput {
     VisitInput {
         request_id: format!("peticion-{req}"),
         service_ids: vec![1],
+        covered: BTreeMap::new(),
+        recipe: BTreeMap::new(),
         payment_method: "treatwell".into(),
         barber_id: None,
         appointment_id: None,
@@ -163,7 +165,7 @@ fn solo_responsable() {
     fails!(t.s.create_barber(&a, "Otro", "h"), Error::OwnerOnly);
     fails!(t.s.update_user(&a, a.id, None, Some("h")), Error::OwnerOnly);
     fails!(t.s.import_services(&a, &example_catalog()), Error::OwnerOnly);
-    fails!(t.s.update_service(&a, 1, &ServicePatch { price_eur: Some(1.0), active: None }), Error::OwnerOnly);
+    fails!(t.s.update_service(&a, 1, &ServicePatch { price_eur: Some(1.0), active: None, kind: None }), Error::OwnerOnly);
     fails!(t.s.audit_rows(&a), Error::OwnerOnly);
     fails!(t.s.require_owner(&a), Error::OwnerOnly);
     let mañana = t.s.today().succ_opt().unwrap();
@@ -417,7 +419,7 @@ fn cambiar_la_tarifa_no_altera_el_historial() {
     let mut t = shop();
     let c = t.client("Marc", ALL);
     t.s.create_visit(&t.owner, c, &visit("1")).unwrap();
-    t.s.update_service(&t.owner, 1, &ServicePatch { price_eur: Some(99.0), active: Some(false) }).unwrap();
+    t.s.update_service(&t.owner, 1, &ServicePatch { price_eur: Some(99.0), active: Some(false), kind: None }).unwrap();
     let v = &t.s.client_view(&t.owner, c).unwrap().visits[0];
     assert_eq!((v.total_cents, v.services[0].price_cents), (Some(2000), Some(2000)));
     fails!(t.s.create_visit(&t.owner, c, &visit("2")), Error::Invalid(_));
@@ -446,7 +448,7 @@ fn catalogo_se_actualiza_sin_duplicar_y_rechaza_todo_si_algo_falla() {
     let all = t.s.services(true).unwrap();
     assert_eq!((all.len(), all[0].price_cents), (n, 2500));
     list[0].price_eur = 50.0;
-    list.push(ServiceInput { category: "X".into(), name: "Mal".into(), duration_min: None, price_eur: -5.0, sessions: 1 });
+    list.push(ServiceInput { category: "X".into(), name: "Mal".into(), duration_min: None, price_eur: -5.0, sessions: 1, kind: None });
     fails!(t.s.import_services(&t.owner, &list), Error::Invalid(_));
     assert_eq!(t.s.services(true).unwrap()[0].price_cents, 2500);
 }
@@ -615,4 +617,254 @@ fn se_conservan_30_copias() {
     let left = backup::list_backups(&dir).unwrap();
     assert_eq!((left.len(), left.last()), (30, Some(&new)));
     assert!(dir.join("apuntes.txt").exists());
+}
+
+// ---- Fase 2b ----
+
+#[test]
+fn lo_incluido_en_plan_o_bono_no_suma() {
+    let mut t = shop();
+    let c = t.client("Marc", ALL);
+    // Corte del plan (20 €) + barba pagada (12 €).
+    let mut v = visit("1");
+    v.service_ids = vec![1, 3];
+    v.covered = BTreeMap::from([(1, Covered::Subscription)]);
+    v.payment_method = "card".into();
+    t.s.create_visit(&t.owner, c, &v).unwrap();
+    // Todo incluido: 0 € y sin método, diga lo que diga quien llama.
+    let mut v = visit("2");
+    v.covered = BTreeMap::from([(1, Covered::Voucher)]);
+    t.s.create_visit(&t.owner, c, &v).unwrap();
+    let r = t.s.client_view(&t.owner, c).unwrap().visits;
+    assert_eq!((r[1].total_cents, r[1].payment_method.as_deref()), (Some(1200), Some("card")));
+    assert_eq!((r[0].total_cents, r[0].payment_method.as_deref(), r[0].services[0].price_cents), (Some(0), Some("included"), Some(2000)));
+    // Comprar el bono no es gastar una sesión; ni se incluye lo que no se ha hecho; ni se elude decir cómo pagó.
+    let mut v = visit("3");
+    v.service_ids = vec![6];
+    v.covered = BTreeMap::from([(6, Covered::Voucher)]);
+    fails!(t.s.create_visit(&t.owner, c, &v), Error::Invalid(_));
+    v.service_ids = vec![1];
+    fails!(t.s.create_visit(&t.owner, c, &v), Error::Invalid(_));
+    for m in ["included", "subscription", "voucher"] {
+        let mut v = visit("4");
+        v.payment_method = m.into();
+        fails!(t.s.create_visit(&t.owner, c, &v), Error::Invalid(_));
+    }
+}
+
+#[test]
+fn un_barbero_no_puede_renovarse_el_acceso_ni_con_ayuda() {
+    let mut t = shop();
+    let c = t.client("Marc", ALL);
+    let now = t.at();
+    let ap = t.book(c, now);
+    let mut v = visit("0");
+    v.appointment_id = Some(ap);
+    let (ana, leo) = (t.ana.clone(), t.leo.clone());
+    t.s.create_visit(&ana, c, &v).unwrap();
+    t.pass(Duration::hours(20)); // Ya es otro día: queda la ventana de 24 h de Ana.
+    assert!(t.s.client_view(&ana, c).is_ok());
+    assert!(t.s.client_view(&leo, c).is_err());
+    let now = t.at();
+    let propia = t.s.create_appointment(&ana, &appt(c, now)).unwrap();
+    assert!(t.s.client_view(&leo, c).is_err(), "la cita de un barbero no abre la ficha a otro");
+    let seen = t.s.agenda(&leo, t.s.today()).unwrap();
+    assert!(seen[0].locked);
+    let mut v = visit("1");
+    v.appointment_id = Some(propia);
+    let visita = t.s.create_visit(&ana, c, &v).unwrap();
+    t.s.create_visit(&ana, c, &visit("2")).unwrap();
+    t.s.update_visit(&ana, visita, &visit("")).unwrap();
+    t.pass(Duration::hours(5));
+    fails!(t.s.client_view(&ana, c), Error::NotFound(_));
+    fails!(t.s.update_visit(&ana, visita, &visit("")), Error::NotFound(_));
+}
+
+#[test]
+fn quien_puede_corregir_una_visita() {
+    let mut t = shop();
+    let c = t.client("Marc", ALL);
+    let now = t.at();
+    t.book(c, now);
+    let (ana, leo, o) = (t.ana.clone(), t.leo.clone(), t.owner.clone());
+    let id = t.s.create_visit(&ana, c, &visit("1")).unwrap();
+    fails!(t.s.update_visit(&leo, id, &visit("")), Error::Forbidden(_));
+    fails!(t.s.delete_visit(&ana, id), Error::OwnerOnly);
+    let mut v = visit("");
+    v.cut_notes = Some("corregida".into());
+    v.barber_id = Some(leo.id);
+    t.s.update_visit(&ana, id, &v).unwrap();
+    let r = &t.s.client_view(&ana, c).unwrap().visits[0];
+    assert_eq!((r.cut_notes.as_deref(), r.barber_id, r.edited, r.can_edit), (Some("corregida"), ana.id, true, true));
+    // Importe: solo el responsable, al crear y al corregir.
+    v.total_eur = Some(1.0);
+    fails!(t.s.update_visit(&ana, id, &v), Error::Forbidden(_));
+    fails!(t.s.create_visit(&ana, c, &VisitInput { request_id: "peticion-x".into(), total_eur: Some(1.0), ..visit("x") }), Error::Forbidden(_));
+    // Tras corregirla el responsable, el barbero ya no la toca.
+    t.s.update_visit(&o, id, &v).unwrap();
+    assert_eq!(t.s.client_view(&o, c).unwrap().visits[0].barber_id, leo.id);
+    fails!(t.s.update_visit(&ana, id, &visit("")), Error::Forbidden(_));
+    v.appointment_id = Some(1);
+    fails!(t.s.update_visit(&o, id, &v), Error::Invalid(_));
+}
+
+#[test]
+fn corregir_conserva_el_precio_antiguo() {
+    let mut t = shop();
+    let c = t.client("Marc", ALL);
+    let o = t.owner.clone();
+    let id = t.s.create_visit(&o, c, &visit("1")).unwrap();
+    for (s, off) in [(1, true), (3, false)] {
+        t.s.update_service(&o, s, &ServicePatch { price_eur: Some(50.0), active: off.then_some(false), kind: None }).unwrap();
+    }
+    let mut v = visit("");
+    v.service_ids = vec![1, 3]; // El 1 ya no se ofrece, pero la visita lo tenía.
+    t.s.update_visit(&o, id, &v).unwrap();
+    assert_eq!(t.s.client_view(&o, c).unwrap().visits[0].total_cents, Some(2000 + 5000));
+}
+
+#[test]
+fn anular_reabre_la_cita_y_conserva_las_fotos() {
+    let mut t = shop();
+    let c = t.client("Marc", ALL);
+    let (now, o) = (t.at(), t.owner.clone());
+    let mut v = visit("1");
+    v.appointment_id = Some(t.book(c, now));
+    let id = t.s.create_visit(&o, c, &v).unwrap();
+    t.s.add_photo(&o, c, Some(id), &process_photo(&jpeg()).unwrap()).unwrap();
+    t.s.delete_visit(&o, id).unwrap();
+    let r = t.s.client_view(&o, c).unwrap();
+    assert_eq!((r.visit_count, r.photos.len(), r.photos[0].visit_id, t.files()), (0, 1, None, 2));
+    assert_eq!(r.open_appointment.map(|a| Some(a.id)), Some(v.appointment_id));
+    fails!(t.s.delete_visit(&o, id), Error::NotFound(_));
+}
+
+#[test]
+fn otro_servicio_no_tapa_el_ultimo_corte_y_la_receta_se_valida() {
+    let mut t = shop();
+    let c = t.client("Marc", ALL);
+    let o = t.owner.clone();
+    let mut v = visit("1");
+    v.recipe = BTreeMap::from([("lados".into(), "1,5".into()), ("degradado".into(), "Medio".into())]);
+    let corte = t.s.create_visit(&o, c, &v).unwrap();
+    t.pass(Duration::days(7));
+    let mut masaje = visit("2");
+    masaje.service_ids = vec![4];
+    t.s.create_visit(&o, c, &masaje).unwrap();
+    let r = t.s.client_view(&o, c).unwrap();
+    let last = r.last_cut.unwrap();
+    assert_eq!((last.id, last.recipe["lados"].as_str(), r.days_since_last_visit), (corte, "1,5", Some(0)));
+    for (k, x) in [("lados", "17"), ("salud", "x")] {
+        let mut v = visit("3");
+        v.recipe = BTreeMap::from([(k.into(), x.into())]);
+        fails!(t.s.create_visit(&o, c, &v), Error::Invalid(_));
+    }
+}
+
+#[test]
+fn tema_hablado_deja_de_salir_y_uno_nuevo_vuelve() {
+    let mut t = shop();
+    let c = t.client("Marc", ALL);
+    let o = t.owner.clone();
+    let mut v = visit("1");
+    v.next_topic = Some("el viaje".into());
+    let id = t.s.create_visit(&o, c, &v).unwrap();
+    let topic = |t: &Shop| t.s.client_view(&t.owner, c).unwrap().pending_topic;
+    assert_eq!(topic(&t).as_deref(), Some("el viaje"));
+    t.s.finish_topics(&o, c).unwrap();
+    assert_eq!(topic(&t), None);
+    v.cut_notes = Some("otra cosa".into());
+    t.s.update_visit(&o, id, &v).unwrap();
+    assert_eq!(topic(&t), None, "corregir las notas no lo resucita");
+    v.next_topic = Some("la boda".into());
+    t.s.update_visit(&o, id, &v).unwrap();
+    assert_eq!(topic(&t).as_deref(), Some("la boda"));
+}
+
+#[test]
+fn un_habitual_no_sale_como_primera_vez() {
+    let mut t = shop();
+    let mut i = input("Marc");
+    i.known_before = Some(true);
+    let c = t.s.create_client(&t.owner, &i, ALL).unwrap();
+    let d = t.client("Nuevo", ALL);
+    let now = t.at();
+    t.book(c, now);
+    t.book(d, now);
+    t.s.update_client(&t.owner, c, &input("Marc")).unwrap(); // Sin indicarlo, no cambia.
+    let l = t.s.agenda(&t.owner, t.s.today()).unwrap();
+    assert_eq!((l[0].is_new, l[1].is_new), (false, true));
+}
+
+/// Datos como los dejaba la versión 1.
+fn v1(dir: &Path) -> rusqlite::Connection {
+    std::fs::create_dir_all(dir).unwrap();
+    let db = rusqlite::Connection::open(dir.join("haeven.db")).unwrap();
+    db.execute_batch(include_str!("../src/schema.sql")).unwrap();
+    db.execute_batch(
+        "PRAGMA user_version = 1;
+         INSERT INTO users VALUES (1,'Dueño','owner','h',1,'2026-01-01T00:00:00.000Z');
+         INSERT INTO services VALUES (1,'B','Corte',30,2000,1,1);
+         INSERT INTO clients (id,first_name,search_name,created_at,updated_at) VALUES (1,'Marc','marc','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z');
+         INSERT INTO visits VALUES (1,'peticion-a',1,1,NULL,'2026-01-02T10:00:00.000Z','card',2000,'nota',NULL,1,'2026-01-02T10:00:00.000Z');
+         INSERT INTO visits VALUES (2,'peticion-b',1,1,NULL,'2026-01-03T10:00:00.000Z','voucher',2000,NULL,NULL,1,'2026-01-03T10:00:00.000Z');
+         INSERT INTO visit_services VALUES (1,1,2000),(2,1,2000);",
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn actualizar_desde_la_version_1_conserva_todo_y_deja_copia() {
+    let dir = TempDir::new().unwrap();
+    drop(v1(dir.path()));
+    let s = Store::open(dir.path()).unwrap();
+    let o = login(&s, 1, "h");
+    let v = s.client_view(&o, 1).unwrap().visits;
+    assert_eq!((v[1].total_cents, v[1].cut_notes.as_deref()), (Some(2000), Some("nota")));
+    assert_eq!((v[0].total_cents, v[0].services[0].covered_by.as_deref()), (Some(0), Some("voucher")));
+    let copy = rusqlite::Connection::open(dir.path().join("antes-de-actualizar-v1.db")).unwrap();
+    let n: (i64, i64) = copy.query_row("SELECT count(*), sum(total_cents) FROM visits", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(n, (2, 4000));
+}
+
+#[test]
+fn una_actualizacion_que_falla_a_mitad_no_toca_los_datos() {
+    let dir = TempDir::new().unwrap();
+    let db = v1(dir.path());
+    // La última instrucción de la migración chocará con esta columna, cuando las demás ya se han ejecutado.
+    db.execute_batch("ALTER TABLE clients ADD COLUMN known_before INTEGER").unwrap();
+    drop(db);
+    assert!(Store::open(dir.path()).is_err());
+    let db = rusqlite::Connection::open(dir.path().join("haeven.db")).unwrap();
+    let v: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+    let total: i64 = db.query_row("SELECT sum(total_cents) FROM visits", [], |r| r.get(0)).unwrap();
+    assert_eq!((v, total), (1, 4000));
+    assert!(db.prepare("SELECT kind FROM services").is_err(), "no debe quedar a medias");
+}
+
+/// Cada regla por separado, con acceso a la ficha concedido por el responsable: así ninguna tapa a otra.
+#[test]
+fn cada_limite_de_correccion_actua_solo() {
+    let mut t = shop();
+    let c = t.client("Marc", ALL);
+    let now = t.at();
+    t.book(c, now);
+    let (ana, o) = (t.ana.clone(), t.owner.clone());
+    // La registró el responsable a nombre de Ana.
+    let mut v = visit("1");
+    v.barber_id = Some(ana.id);
+    let ajena = t.s.create_visit(&o, c, &v).unwrap();
+    fails!(t.s.update_visit(&ana, ajena, &visit("")), Error::Forbidden(_));
+    // La registró Ana y el responsable la corrigió sin cambiar de barbero.
+    let revisada = t.s.create_visit(&ana, c, &visit("2")).unwrap();
+    t.s.update_visit(&o, revisada, &visit("")).unwrap();
+    fails!(t.s.update_visit(&ana, revisada, &visit("")), Error::Forbidden(_));
+    // Más de 24 h después, aunque hoy tenga cita con ese cliente.
+    let vieja = t.s.create_visit(&ana, c, &visit("3")).unwrap();
+    t.pass(Duration::hours(25));
+    let now = t.at();
+    t.book(c, now);
+    assert!(t.s.client_view(&ana, c).unwrap().visits.iter().all(|v| !v.can_edit));
+    fails!(t.s.update_visit(&ana, vieja, &visit("")), Error::Forbidden(_));
 }
