@@ -87,6 +87,15 @@ const check = (n, ok, x = "") => {
   await d.getByLabel("PIN de 6 números").fill("482915");
   await d.getByLabel("Repite el PIN").fill("482915");
   await axe(d, "configurar");
+  await d.getByRole("button", { name: "Ya tengo una copia de seguridad" }).click();
+  await d.getByLabel("Archivo de la copia").setInputFiles({ name: "x.hvbk", mimeType: "application/octet-stream", buffer: Buffer.from("esto no lo es ".repeat(9)) });
+  await d.getByLabel("Frase de las copias").fill("cualquiera");
+  await axe(d, "recuperar");
+  await shot(d, "26-recuperar");
+  await d.getByRole("button", { name: "Recuperar", exact: true }).click();
+  await d.getByText("no es una copia", { exact: false }).first().waitFor();
+  check("archivo malo se rechaza", (await d.getByRole("dialog").getByRole("alert").innerText()).includes("no es una copia"));
+  await d.getByRole("button", { name: "Cerrar", exact: true }).click();
   await shot(d, "01-configurar");
   await d.getByRole("button", { name: "Continuar" }).click();
   const f = process.argv[2];
@@ -297,6 +306,36 @@ const check = (n, ok, x = "") => {
   await p.getByRole("button", { name: /^Foto/ }).click();
   await axe(p, "cerrar 360");
   await shot(p, "17-cerrar-360", true);
+  // móvil, QR y bloqueo en el PC
+  await d.goto(B + "/#/ajustes");
+  // El PC de pruebas puede no tener red privada: se añade una dirección para ver el código.
+  await d.route("**/api/device", async (r) => {
+    const res = await r.fetch();
+    const j = await res.json();
+    if (!j.links.length) j.links = [{ url: "http://192.168.1.10:4610", size: 21, path: "M0 0h7v7h-7z" }];
+    await r.fulfill({ response: res, json: { ...j, desktop: { autostart: true, notices: true } } });
+  });
+  await d.getByRole("switch", { name: "Permitir móviles de esta red WiFi" }).click();
+  await d.getByRole("img", { name: /Código QR/ }).waitFor();
+  await d.waitForTimeout(300);
+  await axe(d, "PC móvil");
+  await shot(d, "27-pc-movil", true);
+  // Contexto aparte: el reloj simulado afecta a todas sus páginas.
+  const pc2 = await ctx(1440, 900, false);
+  await pc2.addCookies(await pc.cookies());
+  const lock = await pc2.newPage();
+  watch(lock);
+  await lock.clock.install();
+  await lock.goto(B + "/#/ajustes");
+  await lock.getByText("Registro de actividad").waitFor();
+  await lock.clock.runFor(9 * 60_000);
+  check("a los 9 minutos sigue abierta", (await lock.getByText("Tu sesión ha terminado").count()) === 0);
+  await lock.clock.runFor(90_000);
+  await lock.getByText("Tu sesión ha terminado").waitFor();
+  await d.waitForTimeout(200);
+  check("bloqueo cierra la sesión en el servidor", (await d.evaluate(() => fetch("/api/auth/me").then((r) => r.status))) === 401);
+  await pc2.close();
+  check("vuelve a entrar", (await d.evaluate(() => fetch("/api/auth/start").then((r) => r.json()).then((s) => fetch("/api/auth/login", { method: "POST", headers: { "x-haeven": "1", "content-type": "application/json" }, body: JSON.stringify({ userId: s.users[0].id, pin: "482915" }) })).then((r) => r.status))) === 200);
   // barbero
   await api("POST", "/users", { name: "Ana", pin: "739164" });
   const bc = await ctx(390, 844, true);
@@ -348,6 +387,7 @@ const check = (n, ok, x = "") => {
   await p.getByRole("heading", { name: "Servicio" }).waitFor();
   check("barbero de la cita elegido", await p.getByRole("button", { name: /Barbero e importe.*Ana/ }).isVisible());
   // PC
+  await d.goto(B + "/#/hoy");
   await d.reload();
   await d.getByRole("link", { name: /Marc/ }).click();
   await d.getByRole("button", { name: "Registrar visita" }).waitFor();
@@ -362,7 +402,7 @@ const check = (n, ok, x = "") => {
   await d.getByRole("button", { name: "Ver todos los servicios" }).click();
   await axe(d, "PC todos");
   await shot(d, "20-pc-servicios");
-  const expected = /401 \(Unauthorized\)|ERR_FAILED/;
+  const expected = /401 \(Unauthorized\)|422 \(Unprocessable|ERR_FAILED/;
   check(
     "consola sin errores inesperados",
     errs.every((e) => expected.test(e)),

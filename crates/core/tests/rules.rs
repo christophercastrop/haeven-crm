@@ -868,3 +868,21 @@ fn cada_limite_de_correccion_actua_solo() {
     assert!(t.s.client_view(&ana, c).unwrap().visits.iter().all(|v| !v.can_edit));
     fails!(t.s.update_visit(&ana, vieja, &visit("")), Error::Forbidden(_));
 }
+
+#[test]
+fn aviso_solo_de_citas_pendientes_que_empiezan_pronto() {
+    let mut t = shop();
+    let c = t.client("Marc", ALL);
+    let now = t.at();
+    let m = Duration::minutes;
+    t.book(c, now - m(5));
+    let ya = t.book(c, now + m(9));
+    t.book(c, now + m(11));
+    let cancelada = t.book(c, now + m(8));
+    let o = t.owner.clone();
+    t.s.set_appointment_status(&o, cancelada, AppointmentStatus::Cancelled).unwrap();
+    let l = t.s.starting_soon(10).unwrap();
+    assert_eq!((l.len(), l[0].id, l[0].name.as_str(), l[0].time.len()), (1, ya, "Marc", 5));
+    t.pass(Duration::hours(3));
+    assert!(t.s.starting_soon(10).unwrap().is_empty(), "un PC que despierta tarde no avisa de lo pasado");
+}

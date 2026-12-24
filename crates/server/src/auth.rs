@@ -98,9 +98,13 @@ pub(crate) async fn hash(app: &App, pin: String) -> Result<String, ApiError> {
     blocking(move || hash_pin(&pin)).await
 }
 
-async fn start_session(app: &App, user: i64, hash: String) -> Result<impl IntoResponse + use<>, ApiError> {
+/// En el PC la sesión acaba al cerrar la app: quien lo encienda después tiene que poner su PIN.
+async fn start_session(app: &App, user: i64, hash: String, from_pc: bool) -> Result<impl IntoResponse + use<>, ApiError> {
     let (token, actor) = app.with(move |s| s.open_session(user, &hash)).await?;
-    let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}", SESSION_HOURS * 3600);
+    let mut cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/");
+    if !from_pc {
+        cookie += &format!("; Max-Age={}", SESSION_HOURS * 3600);
+    }
     Ok(([(header::SET_COOKIE, cookie)], Json(actor)))
 }
 
@@ -121,7 +125,7 @@ pub(crate) async fn setup(State(app): State<App>, _: FromPc, Body(b): Body<Setup
     let hash = hash(&app, b.pin).await?;
     let h = hash.clone();
     let id = app.with(move |s| s.create_first_owner(&b.name, &h)).await?;
-    start_session(&app, id, hash).await
+    start_session(&app, id, hash, true).await
 }
 
 #[derive(Deserialize)]
@@ -147,7 +151,7 @@ pub(crate) async fn login(
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "PIN incorrecto."));
     };
     app.attempts.success(b.user_id, addr);
-    start_session(&app, b.user_id, hash).await
+    start_session(&app, b.user_id, hash, is_loopback(&addr)).await
 }
 
 pub(crate) async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<impl IntoResponse, ApiError> {

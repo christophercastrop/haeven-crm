@@ -1,6 +1,6 @@
 import { CalendarDays, LogOut, Settings as Gear, Users, WifiOff } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, message, onLocked, useLoad } from "./api";
+import { api, ApiError, message, onLocked, onPc, useLoad } from "./api";
 import { go, LeaveGuard, useRoute } from "./router";
 import { ClientScreen } from "./screens/Client";
 import { Clients } from "./screens/Clients";
@@ -12,6 +12,32 @@ import { Today } from "./screens/Today";
 import { SessionCtx, useSession } from "./session";
 import type { Actor, Meta } from "./types";
 import { Button, Empty, IconButton, Loading, Toasts } from "./ui";
+
+/** El PC está a la vista de clientes y lo usan varias personas: sin tocarlo un rato, pide el PIN. */
+const IDLE_MS = 10 * 60_000;
+function useIdleLock(active: boolean, lock: () => void) {
+  useEffect(() => {
+    if (!active || !onPc) return;
+    let last = Date.now();
+    const events = ["pointerdown", "keydown", "wheel"] as const;
+    // Se compara la hora, no un temporizador largo: así también bloquea al despertar de una suspensión.
+    const look = () => {
+      if (Date.now() - last > IDLE_MS) lock();
+    };
+    const touch = () => {
+      look();
+      last = Date.now();
+    };
+    events.forEach((e) => addEventListener(e, touch, { capture: true, passive: true }));
+    document.addEventListener("visibilitychange", look);
+    const timer = setInterval(look, 15_000);
+    return () => {
+      events.forEach((e) => removeEventListener(e, touch, { capture: true }));
+      document.removeEventListener("visibilitychange", look);
+      clearInterval(timer);
+    };
+  }, [active, lock]);
+}
 
 export function App() {
   const [me, setMe] = useState<Actor | null>(null);
@@ -30,6 +56,13 @@ export function App() {
   }, []);
   useEffect(() => void start(), [start]);
   useEffect(() => onLocked(() => setLocked(true)), []);
+
+  const lock = useCallback(() => {
+    setLocked(true);
+    // La sesión se cierra en el servidor: tapar la pantalla no basta.
+    void api("POST", "/auth/logout").catch(() => {});
+  }, []);
+  useIdleLock(state === "in" && !locked, lock);
 
   const enter = (a: Actor) => {
     setMe(a);
@@ -54,7 +87,7 @@ export function App() {
           </Empty>
         </main>
       )}
-      {state === "setup" && <Setup onDone={enter} />}
+      {state === "setup" && <Setup onDone={enter} onRecovered={start} />}
       {state === "login" && <Login onEnter={enter} />}
       {state === "in" && me && (
         <>

@@ -9,6 +9,9 @@ export class ApiError extends Error {
   }
 }
 
+/** La app abierta en el propio PC de la barbería, no en un móvil. */
+export const onPc = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+
 const bus = new EventTarget();
 
 /** La sesión ha caducado: App muestra la entrada encima, sin perder lo que se estaba escribiendo. */

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::auth::{self, Auth};
-use crate::{ApiError, App, Body, backups, blocking, guard};
+use crate::{ApiError, App, Body, backups, blocking, device, guard};
 
 type Res<T = Json<Value>> = Result<T, ApiError>;
 
@@ -51,12 +51,14 @@ pub fn router(app: App) -> Router {
         .route("/backup/check", post(backups::check))
         .route("/backup/passphrase", post(backups::passphrase))
         .route("/backup/folder", put(backups::set_folder))
+        .route("/backup/recover", post(backups::recover).layer(DefaultBodyLimit::disable()))
+        .route("/device", get(device::status).put(device::update))
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "No existe.") });
     let mut r = Router::new().nest("/api", api);
     if let Some(dir) = &app.config.web_dir {
         r = r.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(dir.join("index.html"))));
     }
-    r.layer(middleware::from_fn(guard::guard)).with_state(app)
+    r.layer(middleware::from_fn_with_state(app.clone(), guard::guard)).with_state(app)
 }
 
 fn id_json(id: i64) -> Json<Value> {

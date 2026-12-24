@@ -36,6 +36,15 @@ pub struct ServicePatch {
     pub kind: Option<ServiceKind>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoonAppointment {
+    pub id: i64,
+    pub starts_at: String,
+    /// Hora local, «17:30».
+    pub time: String,
+    pub name: String,
+}
+
 /// Pagado por adelantado: no suma en la visita.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -291,6 +300,25 @@ impl Store {
     }
 
     // ---- Agenda ----
+
+    /// Citas pendientes que empiezan en los próximos `minutes`. Para el aviso del PC: hora y nombre, nada más.
+    pub fn starting_soon(&self, minutes: i64) -> Result<Vec<SoonAppointment>> {
+        let now = self.now();
+        let mut st = self.conn.prepare(
+            "SELECT a.id, a.starts_at, coalesce(trim(c.first_name || ' ' || coalesce(c.last_name, '')), a.guest_name, 'Cliente')
+             FROM appointments a LEFT JOIN clients c ON c.id = a.client_id
+             WHERE a.status = 'booked' AND a.starts_at > ? AND a.starts_at <= ? ORDER BY a.starts_at, a.id",
+        )?;
+        let rows = st
+            .query_map([iso(now), iso(now + Duration::minutes(minutes))], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<(i64, String, String)>>>()?;
+        rows.into_iter()
+            .map(|(id, starts_at, name)| {
+                let time = parse_iso(&starts_at)?.with_timezone(&self.tz).format("%H:%M").to_string();
+                Ok(SoonAppointment { id, starts_at, time, name })
+            })
+            .collect()
+    }
 
     pub fn agenda(&self, actor: &Actor, day: NaiveDate) -> Result<Vec<Appointment>> {
         if !actor.is_owner() && day != self.today() {

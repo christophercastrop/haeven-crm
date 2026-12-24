@@ -2,10 +2,12 @@
 
 mod auth;
 mod backups;
+mod device;
 mod guard;
 mod routes;
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use axum::Json;
@@ -16,12 +18,17 @@ use haeven_core::{Error, Store};
 use tokio::sync::Semaphore;
 
 pub use backups::{FileSecrets, Secrets, spawn_daily as spawn_daily_backups};
+pub use device::{Desktop, Notice, spawn_notices};
 pub use routes::router;
 
 pub struct Config {
     /// Interfaz compilada (web/dist).
     pub web_dir: Option<PathBuf>,
     pub secrets: Arc<dyn Secrets>,
+    /// Puerto en el que escucha, para enseñar la dirección al móvil.
+    pub port: u16,
+    /// Lo que solo sabe hacer la app de escritorio. `None` en el servidor sin ventana.
+    pub desktop: Option<Arc<dyn Desktop>>,
 }
 
 pub struct Inner {
@@ -32,6 +39,8 @@ pub struct Inner {
     photo_slots: Semaphore,
     backup_lock: tokio::sync::Mutex<()>,
     backup_error: Mutex<Option<String>>,
+    /// Uso desde el móvil. Se consulta en cada petición, así que apagarlo corta al instante.
+    lan: AtomicBool,
     config: Config,
 }
 
@@ -47,7 +56,10 @@ impl std::ops::Deref for App {
 
 impl App {
     pub fn new(store: Store, config: Config) -> Self {
+        // Si no se puede leer el ajuste, cerrado.
+        let lan = store.setting(device::LAN).ok().flatten().as_deref() == Some("1");
         App(Arc::new(Inner {
+            lan: AtomicBool::new(lan),
             store: Mutex::new(store),
             attempts: Default::default(),
             pin_slots: Semaphore::new(2),

@@ -3,15 +3,18 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
+use axum::extract::multipart::Multipart;
+use axum::http::StatusCode;
 use haeven_core::backup::{RestoreReport, backup_time, check_backup, generate_passphrase, list_backups};
 use haeven_core::{Error, Result, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt;
 
 use crate::auth::{Auth, FromPc};
 use crate::{ApiError, App, Body, blocking};
 
-/// Dónde se guarda la frase de las copias. En el PC será el Administrador de credenciales de Windows.
+/// Dónde se guarda la frase de las copias. En el PC es el Administrador de credenciales de Windows.
 pub trait Secrets: Send + Sync {
     fn passphrase(&self) -> Result<Option<String>>;
     fn set_passphrase(&self, value: &str) -> Result<()>;
@@ -141,6 +144,45 @@ pub(crate) async fn passphrase(State(app): State<App>, _: FromPc, Auth(actor): A
         })
         .await?;
     Ok(Json(json!({ "passphrase": phrase })))
+}
+
+/// Primera configuración en un PC nuevo a partir de una copia. Sin sesión, porque todavía no hay usuarios:
+/// por eso exige estar en el PC y que la app esté vacía.
+pub(crate) async fn recover(State(app): State<App>, _: FromPc, mut form: Multipart) -> std::result::Result<Json<RestoreReport>, ApiError> {
+    let bad = |_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "No se ha podido leer el archivo. Vuelve a elegirlo.");
+    let dir = app
+        .with(|s| if s.needs_setup()? { Ok(s.data_dir().to_owned()) } else { Err(Error::Conflict("La app ya está configurada.".into())) })
+        .await?;
+    let mut phrase = String::new();
+    let mut file = None;
+    while let Some(mut part) = form.next_field().await.map_err(bad)? {
+        match part.name() {
+            Some("phrase") => phrase = part.text().await.map_err(bad)?,
+            Some("file") => {
+                // Una copia con fotos puede ocupar gigas: va directa al disco. Sigue cifrada y se borra sola.
+                let tmp = tempfile::Builder::new().prefix("subida-").tempfile_in(&dir).map_err(Error::from)?;
+                let mut out = tokio::fs::File::from_std(tmp.reopen().map_err(Error::from)?);
+                while let Some(c) = part.chunk().await.map_err(bad)? {
+                    out.write_all(&c).await.map_err(Error::from)?;
+                }
+                out.flush().await.map_err(Error::from)?;
+                file = Some(tmp);
+            }
+            _ => {}
+        }
+    }
+    let file = file.ok_or_else(|| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Elige el archivo de la copia."))?;
+    let a = app.clone();
+    let report = app
+        .with(move |s| {
+            let clean = phrase.trim().to_lowercase();
+            let r = s.recover(file.path(), &clean, || a.config.secrets.set_passphrase(&clean))?;
+            // La red de este PC puede ser otra: el responsable decide de nuevo si abre la app al móvil.
+            a.lan.store(false, std::sync::atomic::Ordering::Relaxed);
+            Ok(r)
+        })
+        .await?;
+    Ok(Json(report))
 }
 
 #[derive(Deserialize)]

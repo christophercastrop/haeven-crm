@@ -1,8 +1,8 @@
-import { CircleAlert, FolderOpen, HardDriveDownload, KeyRound, ListChecks, ScrollText, ShieldCheck, Upload, UserPlus, Users } from "lucide-react";
+import { CircleAlert, FolderOpen, HardDriveDownload, KeyRound, ListChecks, Monitor, ScrollText, ShieldCheck, Smartphone, Upload, UserPlus, Users } from "lucide-react";
 import { useRef, useState } from "react";
-import { api, changed, message, useLoad } from "../api";
+import { api, changed, message, onPc, useLoad } from "../api";
 import { euro, fDayTime, parseEuro, plural } from "../format";
-import type { AuditRow, BackupStatus, Role, Service, ServiceKind } from "../types";
+import type { AuditRow, BackupStatus, Device, Role, Service, ServiceKind } from "../types";
 import { Banner, Button, Loading, Section, Select, Sheet, Switch, TextField, useToast } from "../ui";
 
 export function Settings() {
@@ -11,10 +11,79 @@ export function Settings() {
       <h1 className="py-3 font-display text-3xl">Ajustes</h1>
       <div className="space-y-4">
         <Backups />
+        <Phone />
         <Team />
         <Catalog />
         <Audit />
       </div>
+    </>
+  );
+}
+
+function Phone() {
+  const { data, reload } = useLoad<Device>("/device");
+  const { busy, run } = useAction();
+  const [n, setN] = useState(0);
+  if (!data) return null;
+  const set = (body: object, text: string) => run(async () => (await api("PUT", "/device", body), await reload(), text));
+  const link = data.links[n] ?? data.links[0];
+  return (
+    <>
+      <Section icon={Smartphone} title="Usar en el móvil">
+        <Switch
+          label="Permitir móviles de esta red WiFi"
+          help={onPc ? "Cada persona entra con su PIN. No lo actives en un WiFi que usen los clientes." : "Se cambia desde el PC de la barbería."}
+          on={data.lan}
+          disabled={busy || !onPc}
+          onChange={(lan) => set({ lan }, lan ? "Ya se puede entrar desde el móvil" : "Uso desde el móvil apagado")}
+        />
+        {data.lan &&
+          (link ? (
+            <div className="mt-3 grid items-center gap-5 sm:grid-cols-[auto_1fr]">
+              <svg viewBox={`-4 -4 ${link.size + 8} ${link.size + 8}`} role="img" aria-label={`Código QR de ${link.url}`} shapeRendering="crispEdges" className="mx-auto size-48 rounded-xl bg-white">
+                <path d={link.path} fill="#000" />
+              </svg>
+              <div className="space-y-3">
+                <p>Conecta el móvil al WiFi del local y apunta con la cámara. También puedes escribir esta dirección:</p>
+                <p className="select-all text-lg font-semibold [overflow-wrap:anywhere]">{link.url}</p>
+                {data.links.length > 1 && (
+                  <Select label="Si no abre, prueba otra dirección" value={String(n)} onChange={(v) => setN(Number(v))} options={data.links.map((l, i) => ({ value: String(i), label: l.url }))} />
+                )}
+              </div>
+              <details className="rounded-xl border border-line sm:col-span-2">
+                <summary className="flex min-h-12 items-center px-4 font-medium">El móvil no conecta</summary>
+                <ol className="list-decimal space-y-2 border-t border-line py-3 pl-9 pr-4 text-muted">
+                  <li>El móvil tiene que estar en el mismo WiFi que el PC, no con datos ni en la red de invitados.</li>
+                  <li>En Windows, abre Configuración, Red e Internet, las propiedades de tu red, y elige «Red privada».</li>
+                  <li>El PC tiene que estar encendido y sin suspender.</li>
+                  <li>Si antes funcionaba, la dirección puede haber cambiado: vuelve a leer el código.</li>
+                </ol>
+              </details>
+            </div>
+          ) : (
+            <p className="mt-2 text-muted">Este PC no está conectado a ninguna red.</p>
+          ))}
+      </Section>
+      {data.desktop && (
+        <Section icon={Monitor} title="En este PC">
+          <div className="divide-y divide-line">
+            <Switch
+              label="Abrir al encender el PC"
+              help="Queda junto al reloj. Hace falta para usar la app desde el móvil."
+              on={data.desktop.autostart}
+              disabled={busy || !onPc}
+              onChange={(autostart) => set({ autostart }, autostart ? "Se abrirá al encender" : "Ya no se abre al encender")}
+            />
+            <Switch
+              label="Avisar 10 minutos antes de cada cita"
+              help="El aviso enseña solo la hora y el nombre."
+              on={data.desktop.notices}
+              disabled={busy || !onPc}
+              onChange={(notices) => set({ notices }, notices ? "Avisos activados" : "Avisos apagados")}
+            />
+          </div>
+        </Section>
+      )}
     </>
   );
 }
@@ -331,6 +400,7 @@ const ACTIONS: Record<string, string> = {
   client_export: "descargó los datos de un cliente",
   client_delete: "borró un cliente",
   traits_update: "cambió preferencias",
+  recover: "recuperó una copia de seguridad",
   visit_create: "cerró una visita",
   visit_update: "corrigió una visita",
   visit_delete: "anuló una visita",

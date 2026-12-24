@@ -8,7 +8,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, Response, StatusCode};
 use haeven_core::Store;
-use haeven_server::{App, Config, Secrets, router};
+use haeven_server::{App, Config, Desktop, Secrets, router};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -30,9 +30,22 @@ impl Secrets for Mem {
     }
 }
 
+#[derive(Default)]
+struct Pc(Mutex<bool>);
+impl Desktop for Pc {
+    fn autostart(&self) -> haeven_core::Result<bool> {
+        Ok(*self.0.lock().unwrap())
+    }
+    fn set_autostart(&self, on: bool) -> haeven_core::Result<()> {
+        *self.0.lock().unwrap() = on;
+        Ok(())
+    }
+}
+
 struct Web {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     r: Router,
+    secrets: Arc<Mem>,
 }
 
 struct Req<'a> {
@@ -45,11 +58,20 @@ struct Req<'a> {
 const OK: Req = Req { from: MOVIL, cookie: "", host: "192.168.1.10:4600", origin: None, header: true };
 
 impl Web {
+    /// Con el uso desde el móvil encendido. `nueva` es como queda recién instalada.
     fn new() -> Self {
+        Self::with(|s| s.set_setting("lan", "1").unwrap())
+    }
+    fn nueva() -> Self {
+        Self::with(|_| ())
+    }
+    fn with(f: impl FnOnce(&Store)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        let r = router(App::new(store, Config { web_dir: None, secrets: Arc::new(Mem::default()) }));
-        Web { _dir: dir, r }
+        f(&store);
+        let secrets = Arc::new(Mem::default());
+        let config = Config { web_dir: None, secrets: secrets.clone(), port: 4600, desktop: Some(Arc::new(Pc::default())) };
+        Web { dir, r: router(App::new(store, config)), secrets }
     }
 
     async fn raw(&self, q: &Req<'_>, method: &str, path: &str, ctype: &str, body: Vec<u8>) -> Response<Body> {
@@ -130,8 +152,10 @@ const PRIVATE: &[(&str, &str)] = &[
     ("POST", "/api/backup/check"),
     ("POST", "/api/backup/passphrase"),
     ("PUT", "/api/backup/folder"),
+    ("GET", "/api/device"),
+    ("PUT", "/api/device"),
 ];
-const PUBLIC: &[&str] = &["/auth/start", "/auth/setup", "/auth/login", "/auth/logout"];
+const PUBLIC: &[&str] = &["/auth/start", "/auth/setup", "/auth/login", "/auth/logout", "/backup/recover"];
 
 #[tokio::test]
 async fn sin_sesion_todo_responde_401() {
@@ -179,6 +203,8 @@ async fn el_barbero_no_entra_en_rutas_del_responsable() {
         ("POST", "/api/backup/check", Value::Null),
         ("POST", "/api/backup/passphrase", Value::Null),
         ("PUT", "/api/backup/folder", json!({ "path": "/tmp" })),
+        ("GET", "/api/device", Value::Null),
+        ("PUT", "/api/device", json!({ "lan": true })),
         ("GET", "/api/clients/1/export", Value::Null),
         ("DELETE", "/api/clients/1", Value::Null),
         ("DELETE", "/api/visits/1", Value::Null),
@@ -326,4 +352,100 @@ async fn los_campos_desconocidos_se_rechazan() {
     let b = json!({ "client": { "firstName": "X", "createdBy": 99 } });
     let (s, v) = w.call(&Req { cookie: &owner, ..OK }, "POST", "/api/clients", b).await;
     assert_eq!((s.as_u16(), v["error"].is_string()), (422, true));
+}
+
+#[tokio::test]
+async fn recien_instalada_no_responde_al_movil() {
+    let w = Web::nueva();
+    let owner = w.setup().await;
+    let (pc, movil) = (Req { from: PC, cookie: &owner, ..OK }, Req { cookie: &owner, ..OK });
+    for (m, p) in PRIVATE.iter().copied().chain([("GET", "/api/auth/start"), ("POST", "/api/auth/login"), ("POST", "/api/backup/recover"), ("GET", "/")]) {
+        assert_eq!(w.call(&movil, m, p, Value::Null).await.0, 403, "{m} {p}");
+    }
+    let set = async |q: &Req<'_>, on: bool| w.call(q, "PUT", "/api/device", json!({ "lan": on })).await;
+    let (s, v) = set(&pc, true).await;
+    assert_eq!((s.as_u16(), &v["lan"]), (200, &json!(true)));
+    assert_eq!(w.call(&movil, "GET", "/api/auth/me", Value::Null).await.0, 200);
+    assert_eq!(set(&movil, false).await.0, 403, "solo se cambia desde el PC");
+    set(&pc, false).await;
+    assert_eq!(w.call(&movil, "GET", "/api/auth/me", Value::Null).await.0, 403, "apagarlo corta al instante");
+    // El ajuste sobrevive a un reinicio.
+    set(&pc, true).await;
+    assert_eq!(Store::open(w.dir.path()).unwrap().setting("lan").unwrap().as_deref(), Some("1"));
+}
+
+#[tokio::test]
+async fn ajustes_del_pc() {
+    let w = Web::new();
+    let owner = w.setup().await;
+    let pc = Req { from: PC, cookie: &owner, ..OK };
+    let (_, v) = w.call(&pc, "GET", "/api/device", Value::Null).await;
+    assert_eq!(v["desktop"], json!({ "autostart": false, "notices": true }));
+    let (_, v) = w.call(&pc, "PUT", "/api/device", json!({ "autostart": true, "notices": false })).await;
+    assert_eq!((&v["desktop"], &v["lan"]), (&json!({ "autostart": true, "notices": false }), &json!(true)));
+}
+
+#[tokio::test]
+async fn en_el_pc_la_sesion_acaba_al_cerrar_la_app() {
+    let w = Web::new();
+    w.setup().await;
+    let cookie = async |from: &str| {
+        let res = w.raw(&Req { from, ..OK }, "POST", "/api/auth/login", "application/json", json!({ "userId": 1, "pin": PIN }).to_string().into()).await;
+        res.headers()["set-cookie"].to_str().unwrap().to_owned()
+    };
+    assert!(!cookie(PC).await.contains("Max-Age"));
+    assert!(cookie(MOVIL).await.contains("Max-Age=43200"));
+}
+
+#[tokio::test]
+async fn recuperar_una_copia_en_un_pc_nuevo() {
+    // PC antiguo, con un cliente y su foto.
+    let old = Web::new();
+    let owner = old.setup().await;
+    let pc = Req { from: PC, cookie: &owner, ..OK };
+    let (_, c) = old.call(&pc, "POST", "/api/clients", json!({ "client": { "firstName": "Marc" }, "consents": { "photos": true } })).await;
+    let mut jpg = Vec::new();
+    image::RgbImage::new(8, 8).write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+    let form = |parts: &[(&str, &[u8])]| {
+        let mut b = Vec::new();
+        for (n, d) in parts {
+            b.extend(format!("--B\r\nContent-Disposition: form-data; name=\"{n}\"; filename=\"x\"\r\n\r\n").bytes());
+            b.extend(*d);
+            b.extend(b"\r\n");
+        }
+        b.extend(b"--B--\r\n");
+        b
+    };
+    const M: &str = "multipart/form-data; boundary=B";
+    assert_eq!(old.raw(&pc, "POST", &format!("/api/clients/{}/photos", c["id"]), M, form(&[("photo", &jpg)])).await.status(), 200);
+    let phrase = old.call(&pc, "POST", "/api/backup/passphrase", Value::Null).await.1["passphrase"].as_str().unwrap().to_owned();
+    old.call(&pc, "POST", "/api/backup", Value::Null).await;
+    let file = std::fs::read(std::fs::read_dir(old.dir.path().join("copias")).unwrap().next().unwrap().unwrap().path()).unwrap();
+
+    let new = Web::new();
+    let go = async |from: &str, phrase: &str, file: &[u8]| {
+        new.raw(&Req { from, ..OK }, "POST", "/api/backup/recover", M, form(&[("phrase", phrase.as_bytes()), ("file", file)])).await.status().as_u16()
+    };
+    let left = || std::fs::read_dir(new.dir.path()).unwrap().filter(|e| {
+        let n = e.as_ref().unwrap().file_name().into_string().unwrap();
+        n.starts_with("subida-") || n.starts_with("recuperar-")
+    }).count();
+    assert_eq!(go(MOVIL, &phrase, &file).await, 403);
+    assert_eq!(go(PC, "otra-frase", &file).await, 422);
+    assert_eq!(go(PC, &phrase, &file[..file.len() - 20]).await, 422);
+    assert_eq!(go(PC, &phrase, b"nada").await, 422);
+    let start = async || new.call(&Req { from: PC, ..OK }, "GET", "/api/auth/start", Value::Null).await.1["needsSetup"].clone();
+    assert_eq!((start().await, new.secrets.passphrase().unwrap(), left()), (json!(true), None, 0), "un fallo no deja rastro");
+
+    assert_eq!(go(PC, &phrase.to_uppercase(), &file).await, 200);
+    assert_eq!((start().await, new.secrets.passphrase().unwrap(), left()), (json!(false), Some(phrase.clone()), 0));
+    assert_eq!(new.call(&pc, "GET", "/api/auth/me", Value::Null).await.0, 401, "las sesiones del PC antiguo no valen");
+    let cookie = new.session(PC, "/api/auth/login", json!({ "userId": 1, "pin": PIN })).await;
+    let q = Req { from: PC, cookie: &cookie, ..OK };
+    let (_, v) = new.call(&q, "GET", &format!("/api/clients/{}", c["id"]), Value::Null).await;
+    assert_eq!((&v["client"]["firstName"], v["photos"].as_array().unwrap().len()), (&json!("Marc"), 1));
+    assert_eq!(new.raw(&q, "GET", &format!("/api/photos/{}", v["photos"][0]["id"]), "", vec![]).await.status(), 200);
+    assert_eq!(new.call(&q, "POST", "/api/backup", Value::Null).await.0, 200, "las copias siguen");
+    // Ya configurada: no se puede pisar.
+    assert_eq!(go(PC, &phrase, &file).await, 409);
 }

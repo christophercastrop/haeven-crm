@@ -2,12 +2,12 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use axum::extract::{ConnectInfo, Request};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-use crate::ApiError;
+use crate::{ApiError, App};
 
 fn plain(ip: IpAddr) -> IpAddr {
     match ip {
@@ -35,10 +35,13 @@ fn host_allowed(host: &str) -> bool {
         || host.split(':').next() == Some("localhost")
 }
 
-fn check(addr: Option<SocketAddr>, method: &Method, headers: &HeaderMap) -> Result<(), &'static str> {
+fn check(lan: bool, addr: Option<SocketAddr>, method: &Method, headers: &HeaderMap) -> Result<(), &'static str> {
     // Dirección real del socket; nunca X-Forwarded-For, que la escribe quien llama.
     if !addr.is_some_and(|a| is_local(&a)) {
         return Err("Solo se puede entrar desde la red del local.");
+    }
+    if !lan && !addr.is_some_and(|a| is_loopback(&a)) {
+        return Err("El uso desde el móvil está apagado. El responsable lo enciende en Ajustes, en el PC de la barbería.");
     }
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
     if !host_allowed(host) {
@@ -58,11 +61,12 @@ fn check(addr: Option<SocketAddr>, method: &Method, headers: &HeaderMap) -> Resu
     Ok(())
 }
 
-pub(crate) async fn guard(req: Request, next: Next) -> Response {
+pub(crate) async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
     let addr = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
     let api = req.uri().path().starts_with("/api/");
-    let mut res = match check(addr, req.method(), req.headers()) {
+    let mut res = match check(app.lan.load(std::sync::atomic::Ordering::Relaxed), addr, req.method(), req.headers()) {
         Ok(()) => next.run(req).await,
+        Err(msg) if !api => (StatusCode::FORBIDDEN, msg).into_response(),
         Err(msg) => ApiError::new(StatusCode::FORBIDDEN, msg).into_response(),
     };
     let h = res.headers_mut();

@@ -106,4 +106,9 @@ export type BackupStatus = {
   last: string | null;
   error: string | null;
 };
+export type Device = {
+  lan: boolean;
+  links: { url: string; size: number; path: string }[];
+  desktop: { autostart: boolean; notices: boolean } | null;
+};
 export type AuditRow = { at: string; user: string | null; action: string; entity: string; entityId: number | null };

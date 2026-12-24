@@ -233,6 +233,40 @@ pub fn restore(file: &Path, passphrase: &str, target: &Path) -> Result<RestoreRe
     Ok(RestoreReport { clients: count("clients")?, visits: count("visits")?, photos: count("photos")?, missing_photos: missing })
 }
 
+impl Store {
+    /// Recupera una copia en una app sin configurar (PC nuevo). Todo se prepara y comprueba aparte; los datos
+    /// actuales se sustituyen al final en una sola transacción. `save_phrase` guarda la frase, ya comprobada.
+    pub fn recover(&mut self, file: &Path, passphrase: &str, save_phrase: impl FnOnce() -> Result<()>) -> Result<RestoreReport> {
+        if !self.needs_setup()? {
+            return Err(Error::Conflict("La app ya está configurada. Una copia solo se recupera en una app nueva.".into()));
+        }
+        let dir = tempfile::Builder::new().prefix("recuperar-").tempdir_in(&self.data_dir)?;
+        let target = dir.path().join("datos");
+        let report = restore(file, passphrase, &target)?;
+        // Abrirla la pone al día si es de una versión anterior, y falla si es de una más nueva.
+        let old = Store::open_with_clock(&target, self.clock.clone())?;
+        if old.needs_setup()? {
+            return Err(Error::invalid("Esa copia está vacía."));
+        }
+        // Lo que dependía del PC anterior: sesiones abiertas, red y carpeta de copias.
+        old.conn.execute("DELETE FROM sessions", [])?;
+        old.conn.execute("DELETE FROM settings WHERE key = 'lan'", [])?;
+        if old.setting("backup_dir")?.is_some_and(|d| !Path::new(&d).is_dir()) {
+            old.conn.execute("DELETE FROM settings WHERE key = 'backup_dir'", [])?;
+        }
+        // Las fotos primero: si algo falla después, sobran archivos que se limpian al arrancar, pero no falta ninguno.
+        for e in std::fs::read_dir(target.join("photos"))? {
+            let e = e?;
+            std::fs::rename(e.path(), self.data_dir.join("photos").join(e.file_name()))?;
+        }
+        save_phrase()?;
+        rusqlite::backup::Backup::new(&old.conn, &mut self.conn)?.run_to_completion(1000, std::time::Duration::ZERO, None)?;
+        let now = self.now_iso();
+        crate::db::audit(&self.conn, &now, None, "recover", "backup", None)?;
+        Ok(report)
+    }
+}
+
 /// Restaura en una carpeta temporal que se borra al terminar, solo para comprobar que la copia sirve.
 pub fn check_backup(file: &Path, passphrase: &str, scratch: &Path) -> Result<RestoreReport> {
     let dir = tempfile::Builder::new().prefix("prueba-").tempdir_in(scratch)?;

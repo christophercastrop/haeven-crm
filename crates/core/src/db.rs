@@ -18,7 +18,7 @@ pub struct Store {
     pub(crate) conn: Connection,
     pub(crate) data_dir: PathBuf,
     pub(crate) tz: Tz,
-    clock: Clock,
+    pub(crate) clock: Clock,
 }
 
 pub(crate) fn iso(t: DateTime<Utc>) -> String {

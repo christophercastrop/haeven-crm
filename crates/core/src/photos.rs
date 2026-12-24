@@ -177,6 +177,11 @@ impl Store {
             if old && e.file_name().to_string_lossy().starts_with("antes-de-actualizar-") {
                 let _ = std::fs::remove_file(e.path());
             }
+            // Restos sin cifrar de una copia interrumpida por un apagón.
+            let name = e.file_name().to_string_lossy().into_owned();
+            if ["copia-", "prueba-", "recuperar-"].iter().any(|p| name.starts_with(p)) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
         }
         Ok(())
     }

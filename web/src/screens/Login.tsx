@@ -1,8 +1,9 @@
-import { Check, Copy, Delete, KeyRound, ListChecks, User } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { api, message, useLoad } from "../api";
+import { Check, Copy, Delete, HardDriveDownload, KeyRound, ListChecks, User } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, message, onPc, useLoad } from "../api";
+import { plural } from "../format";
 import type { Actor, UserName } from "../types";
-import { Button, Loading, Section, Switch, TextField } from "../ui";
+import { Button, Loading, Section, Sheet, Switch, TextField, useToast } from "../ui";
 import { CatalogImport } from "./Settings";
 
 export function Login({ onEnter, notice }: { onEnter: (a: Actor) => void; notice?: string }) {
@@ -106,8 +107,58 @@ export function Login({ onEnter, notice }: { onEnter: (a: Actor) => void; notice
 
 const STEPS = ["Tu acceso", "Servicios", "Copias"];
 
-export function Setup({ onDone }: { onDone: (a: Actor) => void }) {
-  const onPc = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+/** PC nuevo o disco cambiado: se empieza desde una copia en vez de desde cero. */
+function Recover({ onRecovered }: { onRecovered: () => void }) {
+  const toast = useToast();
+  const input = useRef<HTMLInputElement>(null);
+  const [open, setOpen] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
+  const [phrase, setPhrase] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    if (!file) return setError("Elige el archivo de la copia.");
+    if (!phrase.trim()) return setError("Escribe la frase que apuntaste en papel.");
+    setBusy(true);
+    setError("");
+    try {
+      const f = new FormData();
+      f.append("phrase", phrase);
+      f.append("file", file);
+      const r = await api<{ clients: number; visits: number }>("POST", "/backup/recover", f);
+      toast(`Recuperado: ${plural(r.clients, "cliente", "clientes")} y ${plural(r.visits, "visita", "visitas")}`);
+      onRecovered();
+    } catch (e) {
+      setError(message(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <Button kind="secondary" icon={HardDriveDownload} className="mt-4 w-full" onClick={() => setOpen(true)}>
+        Ya tengo una copia de seguridad
+      </Button>
+      <Sheet open={open} title="Recuperar una copia" onClose={() => !busy && setOpen(false)}>
+        <div className="space-y-4">
+          <p className="text-muted">Elige el archivo más reciente. Se llama «haeven-», la fecha y «.hvbk».</p>
+          <Button kind="secondary" className="w-full" disabled={busy} onClick={() => input.current!.click()}>
+            {file ? file.name : "Elegir archivo"}
+          </Button>
+          <input ref={input} type="file" accept=".hvbk" hidden aria-label="Archivo de la copia" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          <TextField label="Frase de las copias" required value={phrase} onChange={setPhrase} autoComplete="off" spellCheck={false} help="La que apuntaste en papel, con sus guiones." />
+          <p role="alert" className="text-danger">
+            {error}
+          </p>
+          <Button className="w-full" busy={busy} onClick={send}>
+            Recuperar
+          </Button>
+        </div>
+      </Sheet>
+    </>
+  );
+}
+
+export function Setup({ onDone, onRecovered }: { onDone: (a: Actor) => void; onRecovered: () => void }) {
   const [step, setStep] = useState(0);
   const [me, setMe] = useState<Actor | null>(null);
   const [name, setName] = useState("");
@@ -171,6 +222,9 @@ export function Setup({ onDone }: { onDone: (a: Actor) => void }) {
                 </Button>
               </form>
             </Section>
+          )}
+          {step === 0 && (
+            <Recover onRecovered={onRecovered} />
           )}
           {step === 1 && (
             <Section icon={ListChecks} title="Servicios y precios">

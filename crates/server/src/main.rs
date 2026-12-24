@@ -31,12 +31,18 @@ async fn serve() -> Result<(), AnyError> {
     let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
     let data = PathBuf::from(env("HAEVEN_DATA", "data"));
     let store = haeven_core::Store::open(&data)?;
+    let addr: SocketAddr = env("HAEVEN_ADDR", "127.0.0.1:4600").parse()?;
     let app = App::new(
         store,
-        Config { web_dir: Some(env("HAEVEN_WEB", "web/dist").into()), secrets: Arc::new(FileSecrets(data.join("frase-copias.txt"))) },
+        Config {
+            web_dir: Some(env("HAEVEN_WEB", "web/dist").into()),
+            secrets: Arc::new(FileSecrets(data.join("frase-copias.txt"))),
+            port: addr.port(),
+            desktop: None,
+        },
     );
     spawn_daily_backups(app.clone());
-    let listener = tokio::net::TcpListener::bind(env("HAEVEN_ADDR", "127.0.0.1:4600")).await?;
+    let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("http://{}", listener.local_addr()?);
     axum::serve(listener, router(app).into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
