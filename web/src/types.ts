@@ -42,7 +42,7 @@ export type Appointment = {
   isNew: boolean;
   locked: boolean;
 };
-export type Agenda = { date: string; today: string; appointments: Appointment[] };
+export type Agenda = { date: string; today: string; appointments: Appointment[]; mailWarning: string | null };
 
 export type ConsentKind = "profile" | "photos" | "contact";
 export type Consents = Record<ConsentKind, boolean>;
@@ -110,5 +110,14 @@ export type Device = {
   lan: boolean;
   links: { url: string; size: number; path: string }[];
   desktop: { autostart: boolean; notices: boolean } | null;
+};
+export type Mailbox = {
+  address: string;
+  lastOk: string | null;
+  error: string | null;
+  lastMail: string | null;
+  received: number;
+  rejected: number;
+  rejectedSigners: string[];
 };
 export type AuditRow = { at: string; user: string | null; action: string; entity: string; entityId: number | null };

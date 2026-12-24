@@ -16,25 +16,43 @@ use tokio::io::AsyncWriteExt;
 use crate::auth::{Auth, FromPc};
 use crate::{ApiError, App, Body, blocking};
 
-/// Dónde se guarda la frase de las copias. En el PC es el Administrador de credenciales de Windows.
+/// Dónde se guardan la frase de las copias y la contraseña del correo. En el PC es el Administrador de credenciales de Windows.
 pub trait Secrets: Send + Sync {
     fn passphrase(&self) -> Result<Option<String>>;
     fn set_passphrase(&self, value: &str) -> Result<()>;
+    fn mail_password(&self) -> Result<Option<String>>;
+    /// `None` la borra.
+    fn set_mail_password(&self, value: Option<&str>) -> Result<()>;
 }
 
-/// Solo para desarrollo: archivo junto a los datos, sin protección añadida.
+/// Solo para desarrollo: archivos en esta carpeta, sin protección añadida.
 pub struct FileSecrets(pub PathBuf);
+
+fn read_secret(p: PathBuf) -> Result<Option<String>> {
+    match std::fs::read_to_string(p) {
+        Ok(s) => Ok(Some(s.trim().to_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
 
 impl Secrets for FileSecrets {
     fn passphrase(&self) -> Result<Option<String>> {
-        match std::fs::read_to_string(&self.0) {
-            Ok(s) => Ok(Some(s.trim().to_owned())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        read_secret(self.0.join("frase-copias.txt"))
     }
     fn set_passphrase(&self, value: &str) -> Result<()> {
-        Ok(std::fs::write(&self.0, value)?)
+        Ok(std::fs::write(self.0.join("frase-copias.txt"), value)?)
+    }
+    fn mail_password(&self) -> Result<Option<String>> {
+        read_secret(self.0.join("correo.txt"))
+    }
+    fn set_mail_password(&self, value: Option<&str>) -> Result<()> {
+        let p = self.0.join("correo.txt");
+        match value {
+            Some(v) => Ok(std::fs::write(p, v)?),
+            None if p.exists() => Ok(std::fs::remove_file(p)?),
+            None => Ok(()),
+        }
     }
 }
 

@@ -315,8 +315,10 @@ impl Store {
         if old.needs_setup()? {
             return Err(Error::invalid("Esa copia está vacía."));
         }
-        // Lo que dependía del PC anterior: sesiones abiertas, red y carpeta de copias.
+        // Lo que dependía del PC anterior: sesiones abiertas, correo (su contraseña no va en la copia), red y
+        // carpeta de copias.
         old.conn.execute("DELETE FROM sessions", [])?;
+        old.conn.execute("DELETE FROM mailbox", [])?;
         old.conn
             .execute("DELETE FROM settings WHERE key = 'lan'", [])?;
         if old

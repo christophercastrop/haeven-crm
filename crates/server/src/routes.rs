@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::auth::{self, Auth};
-use crate::{ApiError, App, Body, backups, blocking, device, guard};
+use crate::{ApiError, App, Body, backups, blocking, device, guard, mail};
 
 type Res<T = Json<Value>> = Result<T, ApiError>;
 
@@ -65,6 +65,13 @@ pub fn router(app: App) -> Router {
             post(backups::recover).layer(DefaultBodyLimit::disable()),
         )
         .route("/device", get(device::status).put(device::update))
+        .route(
+            "/mail",
+            get(mail::status)
+                .post(mail::connect)
+                .delete(mail::disconnect),
+        )
+        .route("/mail/check", post(mail::check))
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "No existe.") });
     let mut r = Router::new().nest("/api", api);
     if let Some(dir) = &app.config.web_dir {
@@ -99,7 +106,7 @@ async fn agenda(State(app): State<App>, Auth(a): Auth, Query(q): Query<Day>) -> 
     app.with(move |s| {
         let day = q.date.unwrap_or_else(|| s.today());
         Ok(Json(
-            json!({ "date": day, "today": s.today(), "appointments": s.agenda(&a, day)? }),
+            json!({ "date": day, "today": s.today(), "appointments": s.agenda(&a, day)?, "mailWarning": s.mail_warning(&a)? }),
         ))
     })
     .await

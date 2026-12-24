@@ -4,6 +4,7 @@ mod auth;
 mod backups;
 mod device;
 mod guard;
+mod mail;
 mod routes;
 
 use std::path::PathBuf;
@@ -19,12 +20,15 @@ use tokio::sync::Semaphore;
 
 pub use backups::{FileSecrets, Secrets, spawn_daily as spawn_daily_backups};
 pub use device::{Desktop, Notice, spawn_notices};
+pub use haeven_mail as mailbox;
+pub use mail::spawn_mail;
 pub use routes::router;
 
 pub struct Config {
     /// Interfaz compilada (web/dist).
     pub web_dir: Option<PathBuf>,
     pub secrets: Arc<dyn Secrets>,
+    pub mail: Arc<dyn haeven_mail::Source>,
     /// Puerto en el que escucha, para enseñar la dirección al móvil.
     pub port: u16,
     /// Lo que solo sabe hacer la app de escritorio. `None` en el servidor sin ventana.
@@ -39,6 +43,9 @@ pub struct Inner {
     photo_slots: Semaphore,
     backup_lock: tokio::sync::Mutex<()>,
     backup_error: Mutex<Option<String>>,
+    /// Una lectura del buzón a la vez.
+    mail_lock: tokio::sync::Mutex<()>,
+    mail_wake: tokio::sync::Notify,
     /// Uso desde el móvil. Se consulta en cada petición, así que apagarlo corta al instante.
     lan: AtomicBool,
     config: Config,
@@ -66,6 +73,8 @@ impl App {
             photo_slots: Semaphore::new(2),
             backup_lock: Default::default(),
             backup_error: Default::default(),
+            mail_lock: Default::default(),
+            mail_wake: Default::default(),
             config,
         }))
     }

@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/server", "src-tauri"]
+members = ["crates/core", "crates/mail", "crates/server", "src-tauri"]
 # La app de escritorio necesita las librerías gráficas y web/dist: se compila aparte (instalador.yml).
-default-members = ["crates/core", "crates/server"]
+default-members = ["crates/core", "crates/mail", "crates/server"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 

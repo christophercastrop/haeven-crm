@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod clients;
 mod db;
 mod error;
+pub mod mailbox;
 pub mod photos;
 pub mod users;
 pub mod visits;

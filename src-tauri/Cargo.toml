@@ -9,8 +9,8 @@ description = "Haeven CRM"
 tauri-build = "2.8.1"
 
 [dependencies]
-haeven-core = { version = "0.1.0", path = "../crates/core" }
-haeven-server = { version = "0.1.0", path = "../crates/server" }
+haeven-core = { version = "0.2.0", path = "../crates/core" }
+haeven-server = { version = "0.2.0", path = "../crates/server" }
 rfd = "0.15"
 tauri = { version = "2.13.1", features = ["tray-icon"] }
 tauri-plugin-autostart = "2.7.0"

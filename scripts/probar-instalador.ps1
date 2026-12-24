@@ -14,7 +14,7 @@ $script:bad = 0
 function Check($name, $ok, $extra = "") {
   if ($ok) { Write-Host "OK   $name" } else { $script:bad++; Write-Host "MAL  $name $extra" }
 }
-function Install { $p = Start-Process $setup "/S" -Wait -PassThru; Check "instalar termina bien" ($p.ExitCode -eq 0) $p.ExitCode }
+function Install($file = $setup) { $p = Start-Process $file "/S" -Wait -PassThru; Check "instalar termina bien" ($p.ExitCode -eq 0) $p.ExitCode }
 function Launch($arg) {
   if ($arg) { Start-Process $exe $arg } else { Start-Process $exe }
   foreach ($i in 1..60) { try { return Invoke-RestMethod "$api/auth/start" -TimeoutSec 2 } catch { Start-Sleep -Milliseconds 500 } }
@@ -43,6 +43,35 @@ Add-Type -Namespace Win -Name Api -MemberDefinition '
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);'
 function Window { $h = [Win.Api]::FindWindow([NullString]::Value, "Haeven CRM"); if ($h -eq [IntPtr]::Zero) { "no existe" } elseif ([Win.Api]::IsWindowVisible($h)) { "visible" } else { "oculta" } }
 function Rule($n) { Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue }
+
+function Forget { cmdkey /list | Select-String "Haeven CRM" | ForEach-Object { cmdkey "/delete:$(($_.Line -split 'target=|: ', 2)[-1].Trim() -replace '^.*target=', '')" } | Out-Null }
+function Remove-App {
+  Stop-App
+  Start-Process "$dir\uninstall.exe" "/S" -Wait
+  foreach ($i in 1..30) { if (Test-Path $exe) { Start-Sleep 1 } }
+}
+
+# --- Actualizar desde la versión entregada, con datos dentro
+$old = Get-ChildItem anterior -Recurse -Filter *-setup.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($old) {
+  Install $old.FullName
+  Launch | Out-Null
+  $script:web = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+  Call POST "/auth/setup" @{ name = "Prueba"; pin = "482915" } | Out-Null
+  $phrase = (Call POST "/backup/passphrase").passphrase
+  $id = (Call POST "/clients" @{ client = @{ firstName = "Antiguo" } }).id
+  Install
+  Launch | Out-Null
+  Enter-App
+  Check "de $($old.Name): conserva los datos" ((Call GET "/clients/$id").client.firstName -eq "Antiguo")
+  Check "de la anterior: conserva la frase" ((Call POST "/backup/passphrase").passphrase -eq $phrase)
+  Check "de la anterior: deja copia previa" (Test-Path "$data\antes-de-actualizar-v2.db")
+  Check "de la anterior: es la nueva" ($null -eq (Call GET "/mail").mailbox)
+  Remove-App
+  Remove-Item $data -Recurse -Force
+  Forget
+  $script:web = $null
+} else { Write-Host "SIN PROBAR: actualizar desde la versión anterior (no está su instalador)" }
 
 # --- Instalar
 Install
@@ -87,6 +116,12 @@ $client = (Call POST "/clients" @{ client = @{ firstName = "Inventado" } }).id
 Check "copia" ((Call POST "/backup").count -eq 1)
 Check "la copia se puede restaurar" ((Call POST "/backup/check").clients -eq 1)
 
+# --- Correo: la máquina de GitHub no tiene cuenta. Una contraseña inventada llega a Gmail y Gmail la rechaza;
+# así se ve que el cifrado y los certificados de Windows funcionan en la app instalada.
+$r = Invoke-WebRequest "$api/mail" -Method POST -Headers @{ "x-haeven" = "1" } -ContentType "application/json" -WebSession $script:web -SkipHttpErrorCheck -TimeoutSec 90 -Body '{"address":"prueba@example.com","password":"abcdefghijklmnop"}'
+Check "Gmail contesta y rechaza una contraseña falsa" ($r.StatusCode -eq 422 -and $r.Content -match "no acepta") "$($r.StatusCode) $($r.Content)"
+Check "una contraseña rechazada no se guarda" (-not ((cmdkey /list | Out-String) -match "correo"))
+
 # --- Móvil: se llama por la dirección de red del PC, así que no llega como el propio PC
 $links = (Call GET "/device").links
 Check "enseña una dirección" ($links.Count -ge 1)
@@ -122,7 +157,7 @@ Stop-App; $other.Stop()
 $copy = (Get-ChildItem "$data\copias\*.hvbk" | Select-Object -First 1).FullName
 Copy-Item $copy "$env:RUNNER_TEMP\copia.hvbk"
 Remove-Item $data -Recurse -Force
-cmdkey /list | Select-String "Haeven CRM" | ForEach-Object { cmdkey "/delete:$(($_.Line -split 'target=|: ', 2)[-1].Trim() -replace '^.*target=', '')" } | Out-Null
+Forget
 $start = Launch "--oculta"
 Check "PC nuevo empieza vacío" $start.needsSetup
 Start-Sleep 4
@@ -136,9 +171,7 @@ Check "cliente recuperado" ((Call GET "/clients/$client").client.firstName -eq "
 Check "tras recuperar, móvil apagado" ((Status "$lan/api/auth/start") -eq 403)
 
 # --- Desinstalar
-Stop-App
-Start-Process "$dir\uninstall.exe" "/S" -Wait
-foreach ($i in 1..30) { if (Test-Path $exe) { Start-Sleep 1 } }
+Remove-App
 Check "programa quitado" (-not (Test-Path $exe))
 Check "firewall limpio" (-not (Rule "Haeven CRM") -and -not (Rule "Haeven CRM (red publica)"))
 Check "no queda arranque con Windows" (-not (Run-Entry)) (Run-Entry)

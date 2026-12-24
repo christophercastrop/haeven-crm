@@ -1,8 +1,8 @@
-import { CircleAlert, FolderOpen, HardDriveDownload, KeyRound, ListChecks, Monitor, ScrollText, ShieldCheck, Smartphone, Upload, UserPlus, Users } from "lucide-react";
+import { CircleAlert, FolderOpen, HardDriveDownload, KeyRound, ListChecks, Mail, Monitor, ScrollText, ShieldCheck, Smartphone, Upload, UserPlus, Users } from "lucide-react";
 import { useRef, useState } from "react";
 import { api, changed, message, onPc, useLoad } from "../api";
 import { euro, fDayTime, parseEuro, plural } from "../format";
-import type { AuditRow, BackupStatus, Device, Role, Service, ServiceKind } from "../types";
+import type { AuditRow, BackupStatus, Device, Mailbox, Role, Service, ServiceKind } from "../types";
 import { Banner, Button, Loading, Section, Select, Sheet, Switch, TextField, useToast } from "../ui";
 
 export function Settings() {
@@ -11,12 +11,142 @@ export function Settings() {
       <h1 className="py-3 font-display text-3xl">Ajustes</h1>
       <div className="space-y-4">
         <Backups />
+        <Treatwell />
         <Phone />
         <Team />
         <Catalog />
         <Audit />
       </div>
     </>
+  );
+}
+
+function Treatwell() {
+  const { data, reload } = useLoad<{ mailbox: Mailbox | null }>("/mail", 60_000);
+  const { busy, run } = useAction();
+  const [open, setOpen] = useState(false);
+  const [leave, setLeave] = useState(false);
+  const [address, setAddress] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
+  if (!data) return null;
+  const m = data.mailbox;
+  const start = () => {
+    setAddress(m?.address ?? "");
+    setPassword("");
+    setError("");
+    setOpen(true);
+  };
+  const connect = async () => {
+    setSending(true);
+    setError("");
+    try {
+      await api("POST", "/mail", { address, password });
+      setPassword("");
+      setOpen(false);
+      await reload();
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <Section icon={Mail} title="Correo de Treatwell">
+      {m ? (
+        <div className="space-y-4">
+          {m.error && (
+            <Banner tone="danger" icon={CircleAlert}>
+              {m.error}
+            </Banner>
+          )}
+          <div>
+            <p className="font-medium [overflow-wrap:anywhere]">{m.address}</p>
+            <p className="text-muted">{m.lastOk ? `Leído por última vez: ${fDayTime(m.lastOk)}` : "Todavía no se ha leído."}</p>
+            <p className="text-muted">{m.lastMail ? `Último correo de Treatwell: ${fDayTime(m.lastMail)}` : "Aún no ha llegado ningún correo de Treatwell."}</p>
+          </div>
+          <Banner icon={CircleAlert}>De momento la app solo comprueba que los correos llegan. Las citas se siguen apuntando a mano.</Banner>
+          {m.rejected > 0 && (
+            <p className="text-muted [overflow-wrap:anywhere]">
+              {plural(m.rejected, "correo descartado", "correos descartados")} por no llevar la firma de Treatwell. Firmado por: {m.rejectedSigners.map((s) => s || "nadie").join(", ")}.
+            </p>
+          )}
+          {onPc ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Button
+                kind="secondary"
+                busy={busy}
+                onClick={() =>
+                  run(async () => {
+                    const r = await api<{ mailbox: Mailbox | null }>("POST", "/mail/check");
+                    await reload();
+                    if (r.mailbox?.error) throw new Error(r.mailbox.error);
+                    return "El correo funciona";
+                  })
+                }
+              >
+                Probar ahora
+              </Button>
+              <Button kind="secondary" onClick={m.error ? start : () => setLeave(true)}>
+                {m.error ? "Volver a conectar" : "Desconectar"}
+              </Button>
+              {m.error && (
+                <Button kind="plain" onClick={() => setLeave(true)}>
+                  Desconectar
+                </Button>
+              )}
+            </div>
+          ) : (
+            <p className="text-muted">Se cambia desde el PC de la barbería.</p>
+          )}
+        </div>
+      ) : (
+        <>
+          <p className="mb-4 text-muted">Conecta una cuenta de Gmail que solo reciba los correos de Treatwell. La app la lee, pero no borra ni cambia nada.</p>
+          {onPc ? (
+            <Button icon={Mail} className="w-full" onClick={start}>
+              Conectar el correo
+            </Button>
+          ) : (
+            <p className="text-muted">Se conecta desde el PC de la barbería.</p>
+          )}
+        </>
+      )}
+      <Sheet open={open} title="Conectar el correo" onClose={() => !sending && setOpen(false)}>
+        <form
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void connect();
+          }}
+        >
+          <p className="text-muted">Usa una cuenta nueva, no tu Gmail personal: esta contraseña abre el buzón entero.</p>
+          <TextField label="Dirección de Gmail" required inputMode="email" value={address} onChange={setAddress} autoComplete="off" spellCheck={false} />
+          <TextField
+            label="Contraseña de aplicación"
+            required
+            type="password"
+            value={password}
+            onChange={setPassword}
+            autoComplete="off"
+            help="16 letras que da Google en myaccount.google.com/apppasswords. No es la contraseña de la cuenta."
+          />
+          <p role="alert" className="text-danger">
+            {error}
+          </p>
+          <Button className="w-full" type="submit" busy={sending}>
+            Conectar
+          </Button>
+        </form>
+      </Sheet>
+      <Sheet open={leave} title="Desconectar el correo" onClose={() => setLeave(false)}>
+        <p className="text-muted">La app deja de leer el buzón y borra la contraseña de este PC. Los correos siguen en Gmail.</p>
+        <Button className="mt-4 w-full" busy={busy} onClick={async () => (await run(async () => (await api("DELETE", "/mail"), await reload(), "Correo desconectado"))) && setLeave(false)}>
+          Desconectar
+        </Button>
+      </Sheet>
+    </Section>
   );
 }
 
@@ -400,6 +530,8 @@ const ACTIONS: Record<string, string> = {
   client_export: "descargó los datos de un cliente",
   client_delete: "borró un cliente",
   traits_update: "cambió preferencias",
+  mail_connect: "conectó el correo de Treatwell",
+  mail_disconnect: "desconectó el correo de Treatwell",
   recover: "recuperó una copia de seguridad",
   visit_create: "cerró una visita",
   visit_update: "corrigió una visita",

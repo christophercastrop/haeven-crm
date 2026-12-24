@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, Response, StatusCode};
 use haeven_core::Store;
+use haeven_server::mailbox::{Batch, Cursor, Fetching, Login, Mail, Origin, Source};
 use haeven_server::{App, Config, Desktop, Secrets, router};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -19,7 +20,7 @@ const PIN: &str = "482915";
 const PIN2: &str = "739164";
 
 #[derive(Default)]
-struct Mem(Mutex<Option<String>>);
+struct Mem(Mutex<Option<String>>, Mutex<Option<String>>);
 impl Secrets for Mem {
     fn passphrase(&self) -> haeven_core::Result<Option<String>> {
         Ok(self.0.lock().unwrap().clone())
@@ -27,6 +28,53 @@ impl Secrets for Mem {
     fn set_passphrase(&self, v: &str) -> haeven_core::Result<()> {
         *self.0.lock().unwrap() = Some(v.into());
         Ok(())
+    }
+    fn mail_password(&self) -> haeven_core::Result<Option<String>> {
+        Ok(self.1.lock().unwrap().clone())
+    }
+    fn set_mail_password(&self, v: Option<&str>) -> haeven_core::Result<()> {
+        *self.1.lock().unwrap() = v.map(Into::into);
+        Ok(())
+    }
+}
+
+/// Gmail de mentira: un buzón con tantos correos como diga el número. Anota cada intento de entrar.
+#[derive(Default)]
+struct Buzon {
+    mails: Mutex<u32>,
+    logins: Mutex<Vec<String>>,
+}
+const CLAVE: &str = "abcdefghijklmnop";
+impl Source for Buzon {
+    fn fetch<'a>(&'a self, login: &'a Login, from: Cursor) -> Fetching<'a> {
+        Box::pin(async move {
+            self.logins
+                .lock()
+                .unwrap()
+                .push(format!("{} {}", login.address, login.password));
+            if login.password != CLAVE {
+                return Err(haeven_server::mailbox::Error::Login);
+            }
+            let last_uid = *self.mails.lock().unwrap();
+            let mails = (from.last_uid + 1..=last_uid)
+                .map(|uid| Mail {
+                    uid,
+                    message_id: format!("<{uid}>"),
+                    received_at: chrono::DateTime::from_timestamp(4_000_000_000, 0).unwrap(),
+                    origin: Origin {
+                        trusted: uid != 2,
+                        signer: if uid == 2 { "malo.com" } else { "treatwell.es" }.into(),
+                    },
+                })
+                .collect();
+            Ok(Batch {
+                cursor: Cursor {
+                    validity: 1,
+                    last_uid,
+                },
+                mails,
+            })
+        })
     }
 }
 
@@ -46,6 +94,7 @@ struct Web {
     dir: tempfile::TempDir,
     r: Router,
     secrets: Arc<Mem>,
+    mail: Arc<Buzon>,
 }
 
 struct Req<'a> {
@@ -76,7 +125,9 @@ impl Web {
         let store = Store::open(dir.path()).unwrap();
         f(&store);
         let secrets = Arc::new(Mem::default());
+        let mail = Arc::new(Buzon::default());
         let config = Config {
+            mail: mail.clone(),
             web_dir: None,
             secrets: secrets.clone(),
             port: 4600,
@@ -86,6 +137,7 @@ impl Web {
             dir,
             r: router(App::new(store, config)),
             secrets,
+            mail,
         }
     }
 
@@ -236,6 +288,10 @@ const PRIVATE: &[(&str, &str)] = &[
     ("PUT", "/api/backup/folder"),
     ("GET", "/api/device"),
     ("PUT", "/api/device"),
+    ("GET", "/api/mail"),
+    ("POST", "/api/mail"),
+    ("DELETE", "/api/mail"),
+    ("POST", "/api/mail/check"),
 ];
 const PUBLIC: &[&str] = &[
     "/auth/start",
@@ -315,6 +371,14 @@ async fn el_barbero_no_entra_en_rutas_del_responsable() {
         ("PUT", "/api/backup/folder", json!({ "path": "/tmp" })),
         ("GET", "/api/device", Value::Null),
         ("PUT", "/api/device", json!({ "lan": true })),
+        ("GET", "/api/mail", Value::Null),
+        (
+            "POST",
+            "/api/mail",
+            json!({ "address": "a@gmail.com", "password": CLAVE }),
+        ),
+        ("DELETE", "/api/mail", Value::Null),
+        ("POST", "/api/mail/check", Value::Null),
         ("GET", "/api/clients/1/export", Value::Null),
         ("DELETE", "/api/clients/1", Value::Null),
         ("DELETE", "/api/visits/1", Value::Null),
@@ -1015,5 +1079,97 @@ async fn un_barbero_no_cambia_los_ajustes_del_pc_ni_aunque_reciba_un_error() {
             &json!(true),
             &json!({ "autostart": false, "notices": true })
         )
+    );
+}
+
+#[tokio::test]
+async fn conectar_leer_y_desconectar_el_correo() {
+    let w = Web::new();
+    let owner = w.setup().await;
+    let (_, ana) = w.barber(&owner).await;
+    let q = |from, cookie| Req { from, cookie, ..OK };
+    let (pc, movil, barber) = (q(PC, &*owner), q(MOVIL, &*owner), q(PC, &*ana));
+    let body = |p: &str| json!({ "address": " Citas@Gmail.com ", "password": p });
+    *w.mail.mails.lock().unwrap() = 3;
+
+    // Ni el móvil ni un barbero llegan a enviar nada a Gmail, y la contraseña normal tampoco sale del PC.
+    for (who, pass, code) in [
+        (&movil, CLAVE, 403),
+        (&barber, CLAVE, 403),
+        (&pc, "Micontraseña1", 422),
+        (&pc, "abcd\r\nefghijklmn\"", 422),
+    ] {
+        assert_eq!(w.call(who, "POST", "/api/mail", body(pass)).await.0, code);
+    }
+    assert!(w.mail.logins.lock().unwrap().is_empty());
+
+    // Rechazada por Google: no se guarda nada.
+    let (s, v) = w
+        .call(&pc, "POST", "/api/mail", body("zzzzzzzzzzzzzzzz"))
+        .await;
+    assert_eq!(s, 422);
+    assert!(v["error"].as_str().unwrap().contains("no acepta"));
+    assert_eq!(w.secrets.mail_password().unwrap(), None);
+    assert!(w.call(&pc, "GET", "/api/mail", Value::Null).await.1["mailbox"].is_null());
+
+    let (s, v) = w
+        .call(&pc, "POST", "/api/mail", body("abcd efgh ijkl mnop"))
+        .await;
+    let m = &v["mailbox"];
+    assert_eq!(
+        (
+            s.as_u16(),
+            &m["address"],
+            &m["received"],
+            &m["rejected"],
+            &m["rejectedSigners"]
+        ),
+        (
+            200,
+            &json!("citas@gmail.com"),
+            &json!(2),
+            &json!(1),
+            &json!(["malo.com"])
+        )
+    );
+    assert!(!v.to_string().contains(CLAVE), "la contraseña no vuelve");
+    *w.mail.mails.lock().unwrap() = 5;
+    let (_, v) = w.call(&pc, "POST", "/api/mail/check", Value::Null).await;
+    assert_eq!(v["mailbox"]["received"], 4, "solo lo nuevo");
+
+    // Ni en la base de datos ni en las copias.
+    for f in ["haeven.db", "haeven.db-wal"] {
+        let raw = std::fs::read(w.dir.path().join(f)).unwrap_or_default();
+        assert!(!raw.windows(16).any(|x| x == CLAVE.as_bytes()), "{f}");
+    }
+
+    // Google la anula: se ve el error y no se pierde lo leído.
+    w.secrets.set_mail_password(Some("anulada")).unwrap();
+    let (_, v) = w.call(&pc, "POST", "/api/mail/check", Value::Null).await;
+    assert!(
+        v["mailbox"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("no acepta")
+    );
+    assert_eq!(v["mailbox"]["received"], 4);
+
+    for who in [&movil, &barber] {
+        assert_eq!(w.call(who, "DELETE", "/api/mail", Value::Null).await.0, 403);
+        assert_eq!(
+            w.call(who, "POST", "/api/mail/check", Value::Null).await.0,
+            403
+        );
+    }
+    assert!(w.secrets.mail_password().unwrap().is_some());
+    let (_, v) = w.call(&pc, "DELETE", "/api/mail", Value::Null).await;
+    assert!(v["mailbox"].is_null());
+    assert_eq!(w.secrets.mail_password().unwrap(), None);
+    let n = w.mail.logins.lock().unwrap().len();
+    w.call(&pc, "POST", "/api/mail/check", Value::Null).await;
+    assert_eq!(
+        w.mail.logins.lock().unwrap().len(),
+        n,
+        "desconectado no lee"
     );
 }

@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   windows:
@@ -34,6 +35,11 @@ jobs:
       - run: ./web/node_modules/.bin/tauri build --ci -- --locked
         shell: bash
       - run: cargo clippy -p haeven-crm --release --locked -- -D warnings
+      # La versión 0.1.0 que ya está entregada, para probar la actualización. GitHub la guarda 90 días.
+      - run: gh run download 51650258852 -n instalador -D anterior
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: ./scripts/probar-instalador.ps1
         shell: pwsh
       - uses: actions/upload-artifact@v4

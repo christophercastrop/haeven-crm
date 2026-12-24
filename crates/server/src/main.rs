@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use haeven_server::{App, Config, FileSecrets, router, spawn_daily_backups};
+use haeven_server::{App, Config, FileSecrets, router, spawn_daily_backups, spawn_mail};
 
 type AnyError = Box<dyn std::error::Error>;
 
@@ -39,12 +39,14 @@ async fn serve() -> Result<(), AnyError> {
         store,
         Config {
             web_dir: Some(env("HAEVEN_WEB", "web/dist").into()),
-            secrets: Arc::new(FileSecrets(data.join("frase-copias.txt"))),
+            secrets: Arc::new(FileSecrets(data)),
+            mail: Arc::new(haeven_server::mailbox::Gmail),
             port: addr.port(),
             desktop: None,
         },
     );
     spawn_daily_backups(app.clone());
+    spawn_mail(app.clone());
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!("http://{}", listener.local_addr()?);
     haeven_server::serve(listener, router(app)).await?;

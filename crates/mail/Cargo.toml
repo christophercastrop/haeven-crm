@@ -1,0 +1,21 @@
+[package]
+name = "haeven-mail"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-imap = { version = "0.12.0", default-features = false, features = ["runtime-tokio"] }
+chrono = { version = "0.4.46", default-features = false, features = ["std", "clock"] }
+futures-util = { version = "0.3", default-features = false }
+# La librería IMAP escribe las órdenes, contraseña incluida, en el nivel «trace»: aquí ese nivel no se compila.
+log = { version = "0.4", features = ["max_level_debug"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = "0.6"
+thiserror = "2.0.24"
+tokio = { version = "1.55.0", features = ["net", "time", "io-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros"] }

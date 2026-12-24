@@ -55,6 +55,13 @@ export function Today({ selected }: { selected: number }) {
           </Banner>
         </div>
       )}
+      {data?.mailWarning && (
+        <div className="mb-4">
+          <Banner tone="danger" icon={CircleAlert}>
+            {data.mailWarning}
+          </Banner>
+        </div>
+      )}
       {!data ? (
         !error && <Loading />
       ) : list.length === 0 ? (

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use haeven_core::catalog::{ServiceInput, example_catalog};
 use haeven_core::clients::*;
+use haeven_core::mailbox::*;
 use haeven_core::photos::process_photo;
 use haeven_core::visits::*;
 use haeven_core::{Actor, Error, Store, backup};
@@ -1168,7 +1169,7 @@ fn actualizar_desde_la_version_1_conserva_todo_y_deja_copia() {
 fn una_actualizacion_que_falla_a_mitad_no_toca_los_datos() {
     let dir = TempDir::new().unwrap();
     let db = v1(dir.path());
-    // La última instrucción de la migración chocará con esta columna, cuando las demás ya se han ejecutado.
+    // La última instrucción de la segunda migración chocará con esta columna, cuando las demás ya se han ejecutado.
     db.execute_batch("ALTER TABLE clients ADD COLUMN known_before INTEGER")
         .unwrap();
     drop(db);
@@ -1255,9 +1256,10 @@ fn aviso_solo_de_citas_pendientes_que_empiezan_pronto() {
 
 #[test]
 fn recuperar_exige_app_vacia_y_no_hereda_lo_del_pc_antiguo() {
-    let t = shop();
+    let mut t = shop();
     t.s.set_setting("backup_dir", "/no/existe/usb").unwrap();
     t.s.set_setting("lan", "1").unwrap();
+    t.s.connect_mailbox(&t.owner, "a@gmail.com").unwrap();
     let file = backup_of(&t, "frase");
 
     // Con usuarios no se pisa nada, aunque la ruta HTTP dejara pasar la petición.
@@ -1279,6 +1281,7 @@ fn recuperar_exige_app_vacia_y_no_hereda_lo_del_pc_antiguo() {
     assert!(!s.needs_setup().unwrap());
     assert_eq!(s.setting("backup_dir").unwrap(), None);
     assert_eq!(s.setting("lan").unwrap(), None);
+    assert_eq!(s.mail_position().unwrap(), None);
     no_leftovers(dir.path());
 }
 
@@ -1295,4 +1298,126 @@ fn una_copia_sin_usuarios_no_se_recupera() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = Store::open(dir.path()).unwrap();
     fails!(s.recover(&file, "frase", || Ok(())), Error::Invalid(_));
+}
+
+fn mail(id: &str, at: DateTime<Utc>, trusted: bool) -> SeenMail {
+    SeenMail {
+        message_id: id.into(),
+        uid: 1,
+        received_at: at,
+        trusted,
+        signer: "treatwell.es".into(),
+    }
+}
+fn to(address: &str, last_uid: u32) -> MailPosition {
+    MailPosition {
+        address: address.into(),
+        validity: 1,
+        last_uid,
+    }
+}
+
+#[test]
+fn el_mismo_correo_cuenta_una_vez_y_lo_viejo_se_borra() {
+    let mut t = shop();
+    let (now, o) = (t.at(), t.owner.clone());
+    t.s.connect_mailbox(&o, "a@gmail.com").unwrap();
+    let l = [
+        mail("<1>", now, true),
+        mail("<1>", now, true),
+        mail("<2>", now, false),
+    ];
+    for _ in 0..2 {
+        t.s.record_mail(&to("a@gmail.com", 9), &l).unwrap();
+    }
+    let m = t.s.mail_status(&o).unwrap().unwrap();
+    assert_eq!((m.received, m.rejected), (1, 1));
+    assert_eq!(t.s.mail_position().unwrap(), Some(to("a@gmail.com", 9)));
+    t.pass(Duration::days(41));
+    t.s.record_mail(&to("a@gmail.com", 9), &[]).unwrap();
+    assert_eq!(
+        t.s.mail_status(&owner_again(&t)).unwrap().unwrap().received,
+        0
+    );
+}
+
+/// La sesión caduca al pasar días: vuelve a entrar.
+fn owner_again(t: &Shop) -> Actor {
+    login(&t.s, t.owner.id, "h0")
+}
+
+#[test]
+fn una_lectura_que_acaba_tras_desconectar_no_escribe_nada() {
+    let mut t = shop();
+    let (now, o) = (t.at(), t.owner.clone());
+    t.s.connect_mailbox(&o, "a@gmail.com").unwrap();
+    t.s.connect_mailbox(&o, "b@gmail.com").unwrap();
+    t.s.record_mail(&to("a@gmail.com", 50), &[mail("<1>", now, true)])
+        .unwrap();
+    t.s.record_mail_error("a@gmail.com", "x").unwrap();
+    let m = t.s.mail_status(&o).unwrap().unwrap();
+    assert_eq!((m.received, m.error), (0, None));
+    assert_eq!(t.s.mail_position().unwrap().unwrap().last_uid, 0);
+    t.s.disconnect_mailbox(&o).unwrap();
+    t.s.record_mail(&to("b@gmail.com", 50), &[mail("<1>", now, true)])
+        .unwrap();
+    assert!(t.s.mail_position().unwrap().is_none());
+}
+
+#[test]
+fn aviso_en_la_agenda_si_el_correo_falla_o_calla() {
+    let mut t = shop();
+    let o = t.owner.clone();
+    let m = Duration::minutes;
+    assert_eq!(
+        t.s.mail_warning(&o).unwrap(),
+        None,
+        "sin conectar no molesta"
+    );
+    t.s.connect_mailbox(&o, "a@gmail.com").unwrap();
+    t.s.record_mail_error("a@gmail.com", "Sin internet.")
+        .unwrap();
+    t.pass(m(29));
+    t.s.record_mail_error("a@gmail.com", "Sin internet.")
+        .unwrap();
+    assert_eq!(t.s.mail_warning(&o).unwrap(), None);
+    t.pass(m(1));
+    assert!(
+        t.s.mail_warning(&o)
+            .unwrap()
+            .unwrap()
+            .contains("Sin internet.")
+    );
+    assert_eq!(t.s.mail_warning(&t.ana).unwrap(), None, "al barbero no");
+    t.s.record_mail(&to("a@gmail.com", 1), &[]).unwrap();
+    assert_eq!(t.s.mail_warning(&o).unwrap(), None, "recuperado");
+
+    // Tres días sin correos: conecta bien, pero el reenvío puede estar roto.
+    t.pass(Duration::days(3));
+    assert_eq!(t.s.mail_warning(&o).unwrap(), None, "PC recién encendido");
+    let bad = [mail("<malo>", t.at(), false)];
+    t.s.record_mail(&to("a@gmail.com", 1), &bad).unwrap();
+    assert!(t.s.mail_warning(&o).unwrap().unwrap().contains("reenvío"));
+    let good = [mail("<bueno>", t.at(), true)];
+    t.s.record_mail(&to("a@gmail.com", 2), &good).unwrap();
+    assert_eq!(t.s.mail_warning(&o).unwrap(), None);
+}
+
+#[test]
+fn solo_el_responsable_toca_el_correo() {
+    let mut t = shop();
+    let a = t.ana.clone();
+    assert!(t.s.connect_mailbox(&a, "a@gmail.com").is_err());
+    assert!(t.s.disconnect_mailbox(&a).is_err());
+    assert!(t.s.mail_status(&a).is_err());
+    for bad in [
+        "",
+        "a",
+        "a@b",
+        "a b@gmail.com",
+        "a\"@gmail.com",
+        "a@gmail.com\r\nX",
+    ] {
+        assert!(clean_address(bad).is_err(), "{bad}");
+    }
 }

@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use haeven_core::Store;
-use haeven_server::{App, Config, Desktop, Secrets, router, spawn_daily_backups, spawn_notices};
+use haeven_server::{
+    App, Config, Desktop, Secrets, router, spawn_daily_backups, spawn_mail, spawn_notices,
+};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::PageLoadEvent;
@@ -132,6 +134,7 @@ fn start(app: &AppHandle, hidden: bool) -> Result<(), AnyError> {
     let config = Config {
         web_dir: Some(web_dir(app)?),
         secrets: secrets(&data),
+        mail: Arc::new(haeven_server::mailbox::Gmail),
         port: PORT,
         desktop: Some(Arc::new(Pc(app.clone()))),
     };
@@ -139,6 +142,7 @@ fn start(app: &AppHandle, hidden: bool) -> Result<(), AnyError> {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         spawn_daily_backups(server.clone());
+        spawn_mail(server.clone());
         spawn_notices(server.clone(), move |n| {
             notify(
                 &handle,
@@ -273,7 +277,7 @@ impl Desktop for Pc {
 
 #[cfg(not(windows))]
 fn secrets(data: &Path) -> Arc<dyn Secrets> {
-    Arc::new(haeven_server::FileSecrets(data.join("frase-copias.txt")))
+    Arc::new(haeven_server::FileSecrets(data.to_owned()))
 }
 
 #[cfg(windows)]
@@ -286,17 +290,38 @@ fn secrets(_: &Path) -> Arc<dyn Secrets> {
 struct Vault;
 
 #[cfg(windows)]
-impl Secrets for Vault {
-    fn passphrase(&self) -> haeven_core::Result<Option<String>> {
-        match keyring::Entry::new(NAME, "copias").and_then(|e| e.get_password()) {
+impl Vault {
+    fn get(key: &str) -> haeven_core::Result<Option<String>> {
+        match keyring::Entry::new(NAME, key).and_then(|e| e.get_password()) {
             Ok(p) => Ok(Some(p)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(haeven_core::Error::internal(e)),
         }
     }
+    fn set(key: &str, value: Option<&str>) -> haeven_core::Result<()> {
+        let done = keyring::Entry::new(NAME, key).and_then(|e| match value {
+            Some(v) => e.set_password(v),
+            None => e.delete_credential(),
+        });
+        match done {
+            Err(keyring::Error::NoEntry) if value.is_none() => Ok(()),
+            r => r.map_err(haeven_core::Error::internal),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Secrets for Vault {
+    fn passphrase(&self) -> haeven_core::Result<Option<String>> {
+        Self::get("copias")
+    }
     fn set_passphrase(&self, value: &str) -> haeven_core::Result<()> {
-        keyring::Entry::new(NAME, "copias")
-            .and_then(|e| e.set_password(value))
-            .map_err(haeven_core::Error::internal)
+        Self::set("copias", Some(value))
+    }
+    fn mail_password(&self) -> haeven_core::Result<Option<String>> {
+        Self::get("correo")
+    }
+    fn set_mail_password(&self, value: Option<&str>) -> haeven_core::Result<()> {
+        Self::set("correo", value)
     }
 }

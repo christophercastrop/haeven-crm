@@ -308,6 +308,23 @@ const check = (n, ok, x = "") => {
   await shot(p, "17-cerrar-360", true);
   // móvil, QR y bloqueo en el PC
   await d.goto(B + "/#/ajustes");
+  // Correo de Treatwell: contraseña equivocada contra el servidor real y buzón conectado simulado.
+  await d.getByRole("button", { name: "Conectar el correo" }).click();
+  await d.getByLabel("Dirección de Gmail").fill("citas@gmail.com");
+  await d.getByLabel("Contraseña de aplicación").fill("mi contraseña normal");
+  await d.getByRole("button", { name: "Conectar", exact: true }).click();
+  await d.getByText("son 16 letras").waitFor();
+  await axe(d, "conectar correo");
+  await shot(d, "28-conectar-correo");
+  await d.getByRole("button", { name: "Cerrar", exact: true }).click();
+  const box = { address: "citas@gmail.com", lastOk: new Date().toISOString(), error: null, lastMail: new Date().toISOString(), received: 4, rejected: 1, rejectedSigners: ["ejemplo.com"] };
+  const fakeMail = (r) => r.fulfill({ json: { mailbox: box } });
+  await d.route("**/api/mail", fakeMail);
+  await d.reload();
+  await d.getByText("Último correo de Treatwell").waitFor();
+  await axe(d, "correo conectado");
+  await shot(d, "29-correo", true);
+  await d.unroute("**/api/mail", fakeMail);
   // El PC de pruebas puede no tener red privada: se añade una dirección para ver el código.
   await d.route("**/api/device", async (r) => {
     const res = await r.fetch();
