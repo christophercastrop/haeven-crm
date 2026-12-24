@@ -44,7 +44,13 @@ Add-Type -Namespace Win -Name Api -MemberDefinition '
 function Window { $h = [Win.Api]::FindWindow([NullString]::Value, "Haeven CRM"); if ($h -eq [IntPtr]::Zero) { "no existe" } elseif ([Win.Api]::IsWindowVisible($h)) { "visible" } else { "oculta" } }
 function Rule($n) { Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue }
 
-function Forget { cmdkey /list | Select-String "Haeven CRM" | ForEach-Object { cmdkey "/delete:$(($_.Line -split 'target=|: ', 2)[-1].Trim() -replace '^.*target=', '')" } | Out-Null }
+Add-Type -Namespace Win -Name Cred -MemberDefinition '
+  [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool CredDeleteW(string target, int type, int flags);'
+function Forget {
+  $l = cmdkey /list | Select-String "Haeven CRM" | Where-Object { $_.Line -match "target=(.+)$" }
+  $l | ForEach-Object { $t = ($_.Line -split "target=", 2)[1].Trim(); Write-Host "     credencial: [$t] borrada: $([Win.Cred]::CredDeleteW($t, 1, 0))" }
+  Check "credenciales borradas para la prueba" (-not ((cmdkey /list | Out-String) -match "Haeven CRM")) (cmdkey /list | Out-String)
+}
 function Remove-App {
   Stop-App
   Start-Process "$dir\uninstall.exe" "/S" -Wait
@@ -113,7 +119,8 @@ $phrase = (Call POST "/backup/passphrase").passphrase
 Check "frase en el Administrador de credenciales" ((cmdkey /list | Out-String) -match "Haeven CRM")
 Check "frase en ningún archivo" (-not (Get-ChildItem $data -Recurse -File -Filter *.txt) -and -not (Select-String -Path "$data\registro.log" -SimpleMatch $phrase))
 $client = (Call POST "/clients" @{ client = @{ firstName = "Inventado" } }).id
-Check "copia" ((Call POST "/backup").count -eq 1)
+$n = (Call POST "/backup").count
+Check "copia, y ninguna antes" ($n -eq 1) "$n copias"
 Check "la copia se puede restaurar" ((Call POST "/backup/check").clients -eq 1)
 
 # --- Correo: la máquina de GitHub no tiene cuenta. Una contraseña inventada llega a Gmail y Gmail la rechaza;

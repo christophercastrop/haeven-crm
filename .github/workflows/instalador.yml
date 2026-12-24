@@ -24,17 +24,27 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
             target
           key: instalador-${{ hashFiles('Cargo.lock') }}
+          restore-keys: instalador-
       - run: npm ci && npm run build
         working-directory: web
-      - run: ./web/node_modules/.bin/tauri build --ci -- --locked
+      # La caché puede traer el instalador de otra versión.
+      - run: rm -rf target/release/bundle && ./web/node_modules/.bin/tauri build --ci -- --locked
         shell: bash
       - run: cargo clippy -p haeven-crm --release --locked -- -D warnings
+      # Antes de probar: si la prueba falla, repetirla no vuelve a compilar todo.
+      - uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: instalador-${{ hashFiles('Cargo.lock') }}
+        continue-on-error: true
       # La versión 0.1.0 que ya está entregada, para probar la actualización. GitHub la guarda 90 días.
       - run: gh run download 51650258852 -n instalador -D anterior
         continue-on-error: true

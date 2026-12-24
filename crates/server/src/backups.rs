@@ -85,20 +85,24 @@ async fn run(app: &App) -> std::result::Result<(), ApiError> {
     result.map(|_| ())
 }
 
+/// Una app sin configurar no se copia, aunque Windows guarde la frase de una instalación anterior: la copia
+/// vacía sería la más reciente, justo la que se elige para recuperar.
+fn due(s: &Store, secrets: &dyn Secrets) -> Result<bool> {
+    if s.needs_setup()? || secrets.passphrase()?.is_none() {
+        return Ok(false);
+    }
+    let last = list_backups(&folder(s)?.0)?
+        .last()
+        .and_then(|p| backup_time(p));
+    Ok(last.is_none_or(|t| s.now() - t > chrono::Duration::hours(24)))
+}
+
 /// Copia diaria. Comprueba cada media hora, así que un PC que estaba apagado se pone al día al encender.
 pub fn spawn_daily(app: App) {
     tokio::spawn(async move {
         loop {
             let a = app.clone();
-            let due = app
-                .with(move |s| {
-                    let last = list_backups(&folder(s)?.0)?
-                        .last()
-                        .and_then(|p| backup_time(p));
-                    Ok(a.config.secrets.passphrase()?.is_some()
-                        && last.is_none_or(|t| s.now() - t > chrono::Duration::hours(24)))
-                })
-                .await;
+            let due = app.with(move |s| due(s, a.config.secrets.as_ref())).await;
             if due.unwrap_or(false)
                 && let Err(e) = run(&app).await
             {
@@ -279,4 +283,26 @@ pub(crate) async fn set_folder(
     })
     .await?;
     status(State(app), Auth(actor)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_copia_diaria_espera_a_que_haya_datos_y_frase() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(dir.path()).unwrap();
+        let secrets = FileSecrets(dir.path().to_owned());
+        secrets.set_passphrase("frase").unwrap();
+        assert!(!due(&s, &secrets).unwrap(), "sin configurar");
+        s.create_first_owner("Dueño", "h").unwrap();
+        assert!(due(&s, &secrets).unwrap());
+        let copies = dir.path().join("copias");
+        s.snapshot().unwrap().write(&copies, "frase").unwrap();
+        assert!(!due(&s, &secrets).unwrap(), "ya hay una de hoy");
+        let empty = FileSecrets(dir.path().join("nada"));
+        std::fs::remove_dir_all(copies).unwrap();
+        assert!(!due(&s, &empty).unwrap(), "sin frase");
+    }
 }
