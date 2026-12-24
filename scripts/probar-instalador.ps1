@@ -33,7 +33,15 @@ function Enter-App {
   $script:web = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
   Call POST "/auth/login" @{ userId = 1; pin = "482915" } | Out-Null
 }
-function Run-Entry { foreach ($h in "HKCU:", "HKLM:") { (Get-ItemProperty "$h\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue)."Haeven CRM" } }
+function Run-Entry {
+  $v = foreach ($h in "HKCU:", "HKLM:") { (Get-ItemProperty "$h\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue)."Haeven CRM" }
+  "$($v | Where-Object { $_ })"
+}
+# Por título exacto: el proceso tiene además una ventana interna del control de instancia única.
+Add-Type -Namespace Win -Name Api -MemberDefinition '
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);'
+function Window { $h = [Win.Api]::FindWindow([NullString]::Value, "Haeven CRM"); if ($h -eq [IntPtr]::Zero) { "no existe" } elseif ([Win.Api]::IsWindowVisible($h)) { "visible" } else { "oculta" } }
 function Rule($n) { Get-NetFirewallRule -DisplayName $n -ErrorAction SilentlyContinue }
 
 # --- Instalar
@@ -50,7 +58,7 @@ Check "firewall: red pública bloqueada" ("$((Rule 'Haeven CRM (red publica)').A
 Check "arranca sin configurar" (Launch).needsSetup
 Check "sirve las pantallas" ((Invoke-WebRequest "http://127.0.0.1:4600/").Content -match "<div id=.root.")
 Start-Sleep 6
-Check "ventana abierta" ((Get-Process haeven-crm).MainWindowTitle -eq "Haeven CRM") (Get-Process haeven-crm).MainWindowTitle
+Check "ventana abierta" ((Window) -eq "visible") (Window)
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 try {
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -77,8 +85,10 @@ $lan = $links[0].url
 Check "móvil apagado de serie" ((Status "$lan/api/auth/start") -eq 403)
 Call PUT "/device" @{ lan = $true } | Out-Null
 Check "móvil encendido" ((Status "$lan/api/auth/start") -eq 200)
-Check "arranque se puede quitar" (-not (Call PUT "/device" @{ autostart = $false }).desktop.autostart -and -not (Run-Entry))
+$off = (Call PUT "/device" @{ autostart = $false }).desktop.autostart
+Check "arranque se puede quitar" ($off -eq $false -and -not (Run-Entry)) "$off / $(Run-Entry)"
 Call PUT "/device" @{ autostart = $true } | Out-Null
+Check "arranque se puede volver a poner" (Run-Entry)
 
 # --- Abrirla dos veces
 Start-Process $exe; Start-Sleep 5
@@ -107,8 +117,10 @@ cmdkey /list | Select-String "Haeven CRM" | ForEach-Object { cmdkey "/delete:$((
 $start = Launch "--oculta"
 Check "PC nuevo empieza vacío" $start.needsSetup
 Start-Sleep 4
-Check "con --oculta no enseña la ventana" ((Get-Process haeven-crm).MainWindowTitle -eq "") (Get-Process haeven-crm).MainWindowTitle
+Check "con --oculta no enseña la ventana" ((Window) -eq "oculta") (Window)
 $out = curl.exe -s -H "x-haeven: 1" --form-string "phrase=$phrase" -F "file=@$env:RUNNER_TEMP\copia.hvbk" "$api/backup/recover"
+Start-Process $exe; Start-Sleep 5
+Check "abrirla otra vez enseña la que estaba oculta" ((Window) -eq "visible") (Window)
 Check "recuperar la copia" (($out | ConvertFrom-Json).clients -eq 1) $out
 Enter-App
 Check "cliente recuperado" ((Call GET "/clients/$client").client.firstName -eq "Inventado")
