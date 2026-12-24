@@ -7,3 +7,14 @@ App de escritorio para barberías: ficha premium del cliente, resumen antes de c
 ## Este repositorio es público
 
 No se sube nunca: correos de Treatwell, nombres, teléfonos, fotos, bases de datos, copias, claves ni PIN. Los tests usan datos inventados. `scripts/comprobar-publico.sh` lo revisa en cada subida.
+
+## Desarrollo
+
+Necesita Rust y Node 22.
+
+```bash
+cd web && npm ci && npm run build && cd ..
+cargo run -p haeven-server
+```
+
+Se abre en `http://127.0.0.1:4600` y guarda los datos en `data/`, fuera de git. Pruebas: `cargo test --workspace` y, en `web/`, `npm run e2e`.

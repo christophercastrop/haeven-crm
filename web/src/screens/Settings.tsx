@@ -1,0 +1,339 @@
+import { CircleAlert, FolderOpen, HardDriveDownload, KeyRound, ListChecks, ScrollText, ShieldCheck, Upload, UserPlus, Users } from "lucide-react";
+import { useRef, useState } from "react";
+import { api, changed, message, useLoad } from "../api";
+import { euro, fDayTime, parseEuro, plural } from "../format";
+import type { AuditRow, BackupStatus, Role, Service } from "../types";
+import { Banner, Button, Loading, Section, Sheet, Switch, TextField, useToast } from "../ui";
+
+export function Settings() {
+  return (
+    <>
+      <h1 className="py-3 font-display text-3xl">Ajustes</h1>
+      <div className="space-y-4">
+        <Backups />
+        <Team />
+        <Catalog />
+        <Audit />
+      </div>
+    </>
+  );
+}
+
+function useAction() {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const run = async (f: () => Promise<string | void>) => {
+    setBusy(true);
+    try {
+      const text = await f();
+      if (text) toast(text);
+      return true;
+    } catch (e) {
+      toast(message(e), { bad: true });
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, run };
+}
+
+function Backups() {
+  const { data: b, reload } = useLoad<BackupStatus>("/backup");
+  const { busy, run } = useAction();
+  const [phrase, setPhrase] = useState("");
+  const [folder, setFolder] = useState<string | null>(null);
+  if (!b)
+    return (
+      <Section icon={HardDriveDownload} title="Copias de seguridad">
+        <Loading />
+      </Section>
+    );
+  const old = b.last && Date.now() - Date.parse(b.last) > 3 * 864e5;
+  return (
+    <Section icon={HardDriveDownload} title="Copias de seguridad">
+      <div className="space-y-4">
+        {(b.error || !b.ready || old) && (
+          <Banner tone="danger" icon={CircleAlert}>
+            {b.error ? `La última copia falló. ${b.error}` : !b.ready ? "No se están haciendo copias. Crea la frase para activarlas." : "Hace más de 3 días de la última copia."}
+          </Banner>
+        )}
+        <p>{b.last ? `Última: ${fDayTime(b.last)} · ${plural(b.count, "copia guardada", "copias guardadas")}` : "Todavía no hay ninguna copia."}</p>
+        {b.sameDisk && (
+          <Banner icon={CircleAlert}>Se guardan en este mismo PC. Si se rompe el disco, se pierden. Elige un USB o una carpeta de la nube.</Banner>
+        )}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Button disabled={!b.ready} busy={busy} icon={HardDriveDownload} onClick={() => run(async () => (await api("POST", "/backup"), await reload(), "Copia hecha y verificada"))}>
+            Hacer copia ahora
+          </Button>
+          <Button
+            kind="secondary"
+            icon={ShieldCheck}
+            disabled={!b.count || busy}
+            onClick={() =>
+              run(async () => {
+                const r = await api<{ clients: number; visits: number; photos: number; missingPhotos: number }>("POST", "/backup/check");
+                if (r.missingPhotos) throw new Error(`Faltan ${r.missingPhotos} fotos en la copia.`);
+                return `La copia funciona: ${plural(r.clients, "cliente", "clientes")}, ${plural(r.visits, "visita", "visitas")} y ${plural(r.photos, "foto", "fotos")}`;
+              })
+            }
+          >
+            Probar la última copia
+          </Button>
+          <Button kind="secondary" icon={FolderOpen} onClick={() => setFolder(b.sameDisk ? "" : b.folder)}>
+            Cambiar carpeta
+          </Button>
+          <Button kind="secondary" icon={KeyRound} onClick={() => run(async () => setPhrase((await api<{ passphrase: string }>("POST", "/backup/passphrase")).passphrase))}>
+            {b.ready ? "Ver la frase" : "Crear la frase"}
+          </Button>
+        </div>
+      </div>
+      <Sheet
+        open={!!phrase}
+        title="Frase de las copias"
+        onClose={() => {
+          setPhrase("");
+          void reload();
+        }}
+      >
+        <p className="text-muted">Apúntala en papel y guárdala fuera del local. Sin ella no se pueden recuperar las copias.</p>
+        <p className="mt-4 select-all rounded-xl border-[1.5px] border-gold bg-ink p-4 text-center font-mono text-lg">{phrase}</p>
+      </Sheet>
+      <Sheet open={folder !== null} title="Carpeta de las copias" onClose={() => setFolder(null)}>
+        <TextField label="Ruta de la carpeta" required value={folder ?? ""} onChange={setFolder} placeholder="E:\Copias" help="La carpeta debe existir. Las copias van cifradas." />
+        <Button className="mt-4 w-full" busy={busy} onClick={async () => (await run(async () => (await api("PUT", "/backup/folder", { path: folder }), await reload(), "Carpeta guardada"))) && setFolder(null)}>
+          Guardar carpeta
+        </Button>
+      </Sheet>
+    </Section>
+  );
+}
+
+type UserRow = { id: number; name: string; role: Role; active: boolean };
+
+function Team() {
+  const { data, reload } = useLoad<UserRow[]>("/users");
+  const { busy, run } = useAction();
+  const [edit, setEdit] = useState<UserRow | "new" | null>(null);
+  const [name, setName] = useState("");
+  const [pin, setPin] = useState("");
+  const open = (u: UserRow | "new") => {
+    setName("");
+    setPin("");
+    setEdit(u);
+  };
+  const save = async () => {
+    const done = await run(async () => {
+      if (edit === "new") await api("POST", "/users", { name, pin });
+      else await api("PATCH", `/users/${edit!.id}`, { pin });
+      await reload();
+      changed();
+      return edit === "new" ? "Barbero añadido" : "PIN cambiado";
+    });
+    if (done) setEdit(null);
+  };
+  return (
+    <Section icon={Users} title="Equipo">
+      <p className="mb-2 text-muted">Un barbero solo ve a los clientes de hoy. Al desactivarlo pierde el acceso al instante.</p>
+      <ul className="divide-y divide-line">
+        {data?.map((u) => (
+          <li key={u.id} className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              {u.role === "owner" ? (
+                <p className="py-4 font-medium">
+                  {u.name} <span className="font-normal text-muted">· Responsable</span>
+                </p>
+              ) : (
+                <Switch
+                  label={u.name}
+                  help={u.active ? "Con acceso" : "Sin acceso"}
+                  on={u.active}
+                  disabled={busy}
+                  onChange={(active) => run(async () => (await api("PATCH", `/users/${u.id}`, { active }), await reload(), changed(), active ? "Acceso activado" : "Acceso retirado"))}
+                />
+              )}
+            </div>
+            <Button kind="plain" className="!px-3" onClick={() => open(u)} aria-label={`Cambiar el PIN de ${u.name}`}>
+              PIN
+            </Button>
+          </li>
+        ))}
+      </ul>
+      <Button kind="secondary" icon={UserPlus} className="mt-3 w-full" onClick={() => open("new")}>
+        Añadir barbero
+      </Button>
+      <Sheet open={edit !== null} title={edit === "new" ? "Añadir barbero" : `Nuevo PIN de ${edit?.name}`} onClose={() => setEdit(null)}>
+        <div className="space-y-4">
+          {edit === "new" && <TextField label="Nombre" required value={name} onChange={setName} maxLength={40} autoComplete="off" />}
+          <TextField label="PIN de 6 números" required inputMode="numeric" maxLength={6} value={pin} onChange={setPin} autoComplete="off" help={edit === "new" ? "Díselo en persona." : "Se cerrará la sesión en sus dispositivos."} />
+          <Button className="w-full" busy={busy} onClick={save}>
+            Guardar
+          </Button>
+        </div>
+      </Sheet>
+    </Section>
+  );
+}
+
+export function CatalogImport({ onDone }: { onDone: () => void }) {
+  const file = useRef<HTMLInputElement>(null);
+  const { busy, run } = useAction();
+  const send = (path: string, body?: unknown) =>
+    run(async () => {
+      const r = await api<{ imported: number }>("POST", path, body);
+      onDone();
+      return `${plural(r.imported, "servicio guardado", "servicios guardados")}`;
+    });
+  return (
+    <>
+      <p className="mb-4 text-muted">Carga el archivo de servicios de la barbería. Los precios se pueden cambiar después en Ajustes.</p>
+      <div className="grid gap-3">
+        <Button icon={Upload} busy={busy} onClick={() => file.current!.click()}>
+          Cargar archivo de servicios
+        </Button>
+        <Button kind="secondary" disabled={busy} onClick={() => send("/services/example")}>
+          Usar servicios de ejemplo
+        </Button>
+      </div>
+      <input
+        ref={file}
+        type="file"
+        accept=".json,application/json"
+        hidden
+        aria-label="Archivo de servicios"
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (!f) return;
+          let list: unknown;
+          try {
+            list = JSON.parse(await f.text());
+          } catch {
+            return void run(async () => {
+              throw new Error("Ese archivo no es un catálogo de servicios.");
+            });
+          }
+          void send("/services/import", list);
+        }}
+      />
+    </>
+  );
+}
+
+function Catalog() {
+  const { data, reload } = useLoad<Service[]>("/services");
+  const { busy, run } = useAction();
+  const [edit, setEdit] = useState<Service | null>(null);
+  const [price, setPrice] = useState("");
+  const [load, setLoad] = useState(false);
+  const eur = parseEuro(price);
+  const patch = (id: number, body: object, text: string) => run(async () => (await api("PATCH", `/services/${id}`, body), await reload(), changed(), text));
+  const groups = [...new Set(data?.map((s) => s.category))];
+  return (
+    <Section icon={ListChecks} title="Servicios y precios" hint={data ? plural(data.length, "servicio", "servicios") : undefined}>
+      <div className="space-y-2">
+        {groups.map((g) => (
+          <details key={g} className="rounded-xl border border-line">
+            <summary className="flex min-h-12 items-center px-4 font-medium">{g}</summary>
+            <ul className="divide-y divide-line border-t border-line px-4">
+              {data!
+                .filter((s) => s.category === g)
+                .map((s) => (
+                  <li key={s.id} className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <Switch label={s.name} help={s.active ? "Se ofrece" : "Oculto"} on={s.active} disabled={busy} onChange={(active) => patch(s.id, { active }, active ? "Servicio visible" : "Servicio oculto")} />
+                    </div>
+                    <Button
+                      kind="plain"
+                      className="!px-2 tabular-nums"
+                      aria-label={`Cambiar precio de ${s.name}, ahora ${euro(s.priceCents)}`}
+                      onClick={() => {
+                        setPrice(String(s.priceCents / 100).replace(".", ","));
+                        setEdit(s);
+                      }}
+                    >
+                      {euro(s.priceCents)}
+                    </Button>
+                  </li>
+                ))}
+            </ul>
+          </details>
+        ))}
+      </div>
+      <Button kind="secondary" icon={Upload} className="mt-3 w-full" onClick={() => setLoad(true)}>
+        Cargar servicios
+      </Button>
+      <Sheet open={!!edit} title={edit?.name ?? ""} onClose={() => setEdit(null)}>
+        <TextField label="Precio (€)" required inputMode="decimal" value={price} onChange={setPrice} error={eur === null ? "Escribe un número, por ejemplo 22 o 22,50." : null} help="Las visitas ya guardadas conservan su precio." />
+        <Button className="mt-4 w-full" busy={busy} disabled={eur === null} onClick={async () => (await patch(edit!.id, { priceEur: eur }, "Precio guardado")) && setEdit(null)}>
+          Guardar precio
+        </Button>
+      </Sheet>
+      <Sheet open={load} title="Cargar servicios" onClose={() => setLoad(false)}>
+        <CatalogImport
+          onDone={() => {
+            setLoad(false);
+            changed();
+          }}
+        />
+      </Sheet>
+    </Section>
+  );
+}
+
+const ACTIONS: Record<string, string> = {
+  setup: "configuró la app",
+  login: "entró",
+  login_failed: "PIN incorrecto",
+  user_create: "añadió un barbero",
+  user_update: "cambió un acceso",
+  user_deactivate: "retiró un acceso",
+  client_create: "creó una ficha",
+  client_view: "vio una ficha",
+  client_update: "cambió una ficha",
+  client_export: "descargó los datos de un cliente",
+  client_delete: "borró un cliente",
+  traits_update: "cambió preferencias",
+  visit_create: "cerró una visita",
+  photo_create: "añadió una foto",
+  photo_delete: "borró una foto",
+  appointment_create: "añadió una cita",
+  appointment_cancelled: "canceló una cita",
+  appointment_no_show: "marcó «no vino»",
+  appointment_booked: "reabrió una cita",
+  services_import: "cargó servicios",
+  service_update: "cambió un servicio",
+};
+const describe = (a: string) =>
+  ACTIONS[a] ?? (a.startsWith("consent_grant") ? "guardó un permiso" : a.startsWith("consent_withdraw_requested") ? "pidió retirar un permiso" : a.startsWith("consent_withdraw") ? "retiró un permiso" : a);
+
+function Audit() {
+  const [open, setOpen] = useState(false);
+  const { data } = useLoad<AuditRow[]>(open ? "/audit" : null);
+  return (
+    <Section
+      icon={ScrollText}
+      title="Registro de actividad"
+      action={
+        <Button kind="plain" className="!px-2" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? "Ocultar" : "Ver"}
+        </Button>
+      }
+    >
+      <p className="text-muted">Quién ha visto o cambiado cada ficha.</p>
+      {open && (
+        <ul className="mt-3 max-h-96 divide-y divide-line overflow-y-auto">
+          {data?.map((r, i) => (
+            <li key={i} className="flex flex-wrap justify-between gap-x-3 py-2.5">
+              <span>
+                <strong className="font-medium">{r.user ?? "Alguien"}</strong> · {describe(r.action)}
+                {r.entity === "client" && r.entityId && <span className="text-muted"> (n.º {r.entityId})</span>}
+              </span>
+              <span className="text-sm text-muted">{fDayTime(r.at)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Section>
+  );
+}

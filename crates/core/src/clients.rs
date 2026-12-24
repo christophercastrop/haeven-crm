@@ -110,6 +110,16 @@ pub struct ClientView {
     pub visit_count: i64,
     pub days_since_last_visit: Option<i64>,
     pub avg_interval_days: Option<i64>,
+    /// Primera cita de hoy sin cerrar: registrar la visita sin ella la dejaría abierta.
+    pub open_appointment: Option<OpenAppointment>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenAppointment {
+    pub id: i64,
+    pub starts_at: String,
+    pub service_id: Option<i64>,
 }
 
 fn text(v: &Option<String>, max: usize, what: &str) -> Result<Option<String>> {
@@ -340,7 +350,18 @@ impl Store {
             (Some(f), Some(l)) if n >= 2 => Some(((day(l)? - day(f)?).num_days() as f64 / (n - 1) as f64).round() as i64),
             _ => None,
         };
+        let (from, to) = self.day_range(self.today())?;
+        let open_appointment = self
+            .conn
+            .query_row(
+                "SELECT id, starts_at, service_id FROM appointments
+                 WHERE client_id = ? AND status = 'booked' AND starts_at >= ? AND starts_at < ? ORDER BY starts_at LIMIT 1",
+                params![id, from, to],
+                |r| Ok(OpenAppointment { id: r.get(0)?, starts_at: r.get(1)?, service_id: r.get(2)? }),
+            )
+            .optional()?;
         Ok(ClientView {
+            open_appointment,
             traits: traits_of(&self.conn, id)?,
             visits: visits_of(&self.conn, id, actor, 30)?,
             photos: self.photos_of(id)?,

@@ -337,6 +337,8 @@ fn visita_completa_cierra_la_cita_y_alimenta_el_resumen() {
     let c = t.client("Marc", ALL);
     let now = t.at();
     let ap = t.book(c, now);
+    let mañana = t.book(c, now + Duration::days(1));
+    assert_eq!(t.s.client_view(&t.ana, c).unwrap().open_appointment.map(|a| a.id), Some(ap));
     let mut v = visit("1");
     v.appointment_id = Some(ap);
     v.service_ids = vec![2, 4, 4];
@@ -344,6 +346,7 @@ fn visita_completa_cierra_la_cita_y_alimenta_el_resumen() {
     v.traits = traits("bebida", &["Cortado"]);
     t.s.create_visit(&t.ana, c, &v).unwrap();
     assert_eq!(t.s.agenda(&t.owner, t.s.today()).unwrap()[0].status, "done");
+    assert!(t.s.client_view(&t.ana, c).unwrap().open_appointment.is_none(), "la de mañana ({mañana}) no cuenta");
     let mut otra = visit("2");
     otra.appointment_id = Some(ap);
     fails!(t.s.create_visit(&t.ana, c, &otra), Error::Conflict(_));

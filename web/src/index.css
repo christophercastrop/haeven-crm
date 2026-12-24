@@ -1,0 +1,70 @@
+@import "tailwindcss";
+@import "@fontsource-variable/fraunces";
+@import "@fontsource-variable/figtree";
+
+/* Contraste medido sobre panel: cream 14:1, muted 8:1, edge 3,6:1 (borde de controles). */
+@theme {
+  --color-ink: #0f0e0d;
+  --color-panel: #1a1816;
+  --color-raised: #26221e;
+  --color-line: #3d3731;
+  --color-edge: #7d7467;
+  --color-cream: #f3ecdc;
+  --color-muted: #b9ae9d;
+  --color-gold: #d6b26c;
+  --color-gold-soft: #33291a;
+  --color-danger: #f0978a;
+  --color-ok: #a3cb9c;
+  --font-sans: "Figtree Variable", system-ui, sans-serif;
+  --font-display: "Fraunces Variable", Georgia, serif;
+}
+
+@layer base {
+  html {
+    background: var(--color-ink);
+    color: var(--color-cream);
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    min-height: 100dvh;
+  }
+  button,
+  select,
+  [role="button"],
+  summary {
+    cursor: pointer;
+  }
+  :disabled {
+    cursor: not-allowed;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-gold);
+    outline-offset: 2px;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: #a0958a;
+    opacity: 1;
+  }
+  dialog::backdrop {
+    background: rgb(0 0 0 / 0.72);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * {
+      transition: none !important;
+      animation: none !important;
+    }
+  }
+}
+
+@utility control {
+  width: 100%;
+  min-height: 3rem;
+  border-radius: 0.75rem;
+  border: 1.5px solid var(--color-edge);
+  background: var(--color-ink);
+  padding: 0.65rem 0.9rem;
+  font-size: 1rem;
+  color: var(--color-cream);
+}

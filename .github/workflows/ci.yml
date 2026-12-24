@@ -33,3 +33,17 @@ jobs:
           key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+
+  pantallas:
+    name: Recorrido en navegador
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: cargo build -p haeven-server --locked
+      - run: npm ci && npm run build && npx playwright install --with-deps chromium && npm run e2e
+        working-directory: web
