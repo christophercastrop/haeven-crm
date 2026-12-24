@@ -1,0 +1,325 @@
+//! Controles de red y sesión contra el router real, como lo llamaría un navegador (o un atacante).
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Request, Response, StatusCode};
+use haeven_core::Store;
+use haeven_server::{App, Config, Secrets, router};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const PC: &str = "127.0.0.1:50000";
+const MOVIL: &str = "192.168.1.50:50000";
+const PIN: &str = "482915";
+const PIN2: &str = "739164";
+
+#[derive(Default)]
+struct Mem(Mutex<Option<String>>);
+impl Secrets for Mem {
+    fn passphrase(&self) -> haeven_core::Result<Option<String>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn set_passphrase(&self, v: &str) -> haeven_core::Result<()> {
+        *self.0.lock().unwrap() = Some(v.into());
+        Ok(())
+    }
+}
+
+struct Web {
+    _dir: tempfile::TempDir,
+    r: Router,
+}
+
+struct Req<'a> {
+    from: &'a str,
+    cookie: &'a str,
+    host: &'a str,
+    origin: Option<&'a str>,
+    header: bool,
+}
+const OK: Req = Req { from: MOVIL, cookie: "", host: "192.168.1.10:4600", origin: None, header: true };
+
+impl Web {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let r = router(App::new(store, Config { web_dir: None, secrets: Arc::new(Mem::default()) }));
+        Web { _dir: dir, r }
+    }
+
+    async fn raw(&self, q: &Req<'_>, method: &str, path: &str, ctype: &str, body: Vec<u8>) -> Response<Body> {
+        let mut b = Request::builder().method(method).uri(path).header("host", q.host).header("content-type", ctype);
+        if q.header {
+            b = b.header("x-haeven", "1");
+        }
+        if let Some(o) = q.origin {
+            b = b.header("origin", o);
+        }
+        if !q.cookie.is_empty() {
+            b = b.header("cookie", q.cookie);
+        }
+        let mut req = b.body(Body::from(body)).unwrap();
+        if !q.from.is_empty() {
+            req.extensions_mut().insert(ConnectInfo(q.from.parse::<SocketAddr>().unwrap()));
+        }
+        self.r.clone().oneshot(req).await.unwrap()
+    }
+
+    async fn call(&self, q: &Req<'_>, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+        let res = self.raw(q, method, path, "application/json", if body.is_null() { vec![] } else { body.to_string().into() }).await;
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    /// Cookie de sesión tras una respuesta correcta.
+    async fn session(&self, from: &str, path: &str, body: Value) -> String {
+        let res = self.raw(&Req { from, ..OK }, "POST", path, "application/json", body.to_string().into()).await;
+        assert_eq!(res.status(), 200);
+        let c = res.headers()["set-cookie"].to_str().unwrap().to_owned();
+        assert!(c.contains("HttpOnly") && c.contains("SameSite=Strict"), "{c}");
+        c.split(';').next().unwrap().to_owned()
+    }
+
+    async fn setup(&self) -> String {
+        self.session(PC, "/api/auth/setup", json!({ "name": "Dueño", "pin": PIN })).await
+    }
+    async fn barber(&self, owner: &str) -> (i64, String) {
+        let (_, v) = self.call(&Req { cookie: owner, ..OK }, "POST", "/api/users", json!({ "name": "Ana", "pin": PIN2 })).await;
+        let id = v["id"].as_i64().unwrap();
+        (id, self.session(MOVIL, "/api/auth/login", json!({ "userId": id, "pin": PIN2 })).await)
+    }
+}
+
+const PRIVATE: &[(&str, &str)] = &[
+    ("GET", "/api/auth/me"),
+    ("GET", "/api/meta"),
+    ("GET", "/api/agenda"),
+    ("POST", "/api/appointments"),
+    ("PATCH", "/api/appointments/1"),
+    ("GET", "/api/clients"),
+    ("POST", "/api/clients"),
+    ("GET", "/api/clients/1"),
+    ("PATCH", "/api/clients/1"),
+    ("DELETE", "/api/clients/1"),
+    ("PUT", "/api/clients/1/traits"),
+    ("PUT", "/api/clients/1/consents/photos"),
+    ("POST", "/api/clients/1/visits"),
+    ("POST", "/api/clients/1/photos"),
+    ("GET", "/api/clients/1/export"),
+    ("GET", "/api/photos/1"),
+    ("DELETE", "/api/photos/1"),
+    ("GET", "/api/users"),
+    ("POST", "/api/users"),
+    ("PATCH", "/api/users/1"),
+    ("GET", "/api/services"),
+    ("PATCH", "/api/services/1"),
+    ("POST", "/api/services/import"),
+    ("POST", "/api/services/example"),
+    ("GET", "/api/audit"),
+    ("GET", "/api/backup"),
+    ("POST", "/api/backup"),
+    ("POST", "/api/backup/check"),
+    ("POST", "/api/backup/passphrase"),
+    ("PUT", "/api/backup/folder"),
+];
+const PUBLIC: &[&str] = &["/auth/start", "/auth/setup", "/auth/login", "/auth/logout"];
+
+#[tokio::test]
+async fn sin_sesion_todo_responde_401() {
+    let w = Web::new();
+    w.setup().await;
+    for cookie in ["", "haeven_session=inventada", "otra_haeven_session=x"] {
+        for (m, p) in PRIVATE {
+            let (s, _) = w.call(&Req { from: PC, cookie, ..OK }, m, p, Value::Null).await;
+            assert_eq!(s, 401, "{m} {p}");
+        }
+    }
+}
+
+/// Una ruta nueva que no esté en la lista de arriba hace fallar este test.
+#[test]
+fn la_lista_de_rutas_esta_completa() {
+    let src = include_str!("../src/routes.rs");
+    let routes: Vec<&str> = src.split(".route(\"").skip(1).map(|r| r.split('"').next().unwrap()).collect();
+    assert!(routes.len() > 20);
+    for r in routes {
+        let concrete = format!("/api{}", r.replace("{id}", "1").replace("{kind}", "photos"));
+        assert!(PUBLIC.contains(&r) || PRIVATE.iter().any(|(_, p)| *p == concrete), "falta {r}");
+    }
+}
+
+#[tokio::test]
+async fn el_barbero_no_entra_en_rutas_del_responsable() {
+    let w = Web::new();
+    let owner = w.setup().await;
+    let (id, ana) = w.barber(&owner).await;
+    let q = Req { from: PC, cookie: &ana, ..OK };
+    let me = format!("/api/users/{id}");
+    for (m, p, b) in [
+        ("GET", "/api/clients", Value::Null),
+        ("GET", "/api/users", Value::Null),
+        ("POST", "/api/users", json!({ "name": "X", "pin": PIN })),
+        ("PATCH", &me, json!({ "active": true })),
+        ("GET", "/api/services", Value::Null),
+        ("PATCH", "/api/services/1", json!({ "active": false })),
+        ("POST", "/api/services/import", json!([])),
+        ("POST", "/api/services/example", Value::Null),
+        ("GET", "/api/audit", Value::Null),
+        ("GET", "/api/backup", Value::Null),
+        ("POST", "/api/backup", Value::Null),
+        ("POST", "/api/backup/check", Value::Null),
+        ("POST", "/api/backup/passphrase", Value::Null),
+        ("PUT", "/api/backup/folder", json!({ "path": "/tmp" })),
+        ("GET", "/api/clients/1/export", Value::Null),
+        ("DELETE", "/api/clients/1", Value::Null),
+    ] {
+        assert_eq!(w.call(&q, m, p, b).await.0, 403, "{m} {p}");
+    }
+}
+
+#[tokio::test]
+async fn configurar_y_ver_la_frase_solo_desde_el_pc() {
+    let w = Web::new();
+    let b = json!({ "name": "Intruso", "pin": PIN });
+    assert_eq!(w.call(&OK, "POST", "/api/auth/setup", b.clone()).await.0, 403);
+    let owner = w.setup().await;
+    assert_eq!(w.call(&Req { from: PC, ..OK }, "POST", "/api/auth/setup", b).await.0, 409);
+    let phone = Req { cookie: &owner, ..OK };
+    let pc = Req { from: PC, cookie: &owner, ..OK };
+    assert_eq!(w.call(&phone, "POST", "/api/backup/passphrase", Value::Null).await.0, 403);
+    assert_eq!(w.call(&phone, "PUT", "/api/backup/folder", json!({ "path": "/tmp" })).await.0, 403);
+    let (s, v) = w.call(&pc, "POST", "/api/backup/passphrase", Value::Null).await;
+    assert_eq!((s.as_u16(), v["passphrase"].as_str().unwrap().len()), (200, 29));
+    assert_eq!(w.call(&pc, "POST", "/api/backup/passphrase", Value::Null).await.1, v, "no debe cambiar al volver a verla");
+}
+
+#[tokio::test]
+async fn copia_y_comprobacion_por_la_api() {
+    let w = Web::new();
+    let owner = w.setup().await;
+    let pc = Req { from: PC, cookie: &owner, ..OK };
+    assert_eq!(w.call(&pc, "POST", "/api/backup", Value::Null).await.0, 409, "sin frase no hay copia");
+    w.call(&pc, "POST", "/api/backup/passphrase", Value::Null).await;
+    let (s, v) = w.call(&pc, "POST", "/api/backup", Value::Null).await;
+    assert_eq!((s.as_u16(), &v["count"], &v["error"], &v["sameDisk"]), (200, &json!(1), &Value::Null, &json!(true)));
+    let (s, v) = w.call(&pc, "POST", "/api/backup/check", Value::Null).await;
+    assert_eq!((s.as_u16(), &v["missingPhotos"]), (200, &json!(0)));
+    assert_eq!(w.call(&pc, "PUT", "/api/backup/folder", json!({ "path": "relativa" })).await.0, 422);
+}
+
+#[tokio::test]
+async fn solo_red_local() {
+    let w = Web::new();
+    for from in ["8.8.8.8:1", "[2001:db8::1]:1", "[::ffff:8.8.8.8]:1", "172.32.0.1:1", ""] {
+        assert_eq!(w.call(&Req { from, ..OK }, "GET", "/api/auth/start", Value::Null).await.0, 403, "{from}");
+    }
+    for from in [PC, MOVIL, "10.0.0.2:1", "172.16.0.1:1", "[::1]:1", "[fd00::1]:1", "[::ffff:192.168.1.5]:1"] {
+        assert_eq!(w.call(&Req { from, ..OK }, "GET", "/api/auth/start", Value::Null).await.0, 200, "{from}");
+    }
+}
+
+#[tokio::test]
+async fn otra_web_no_puede_actuar_en_nombre_del_usuario() {
+    let w = Web::new();
+    let owner = w.setup().await;
+    let base = Req { cookie: &owner, ..OK };
+    let go = async |q: Req<'_>| w.call(&q, "POST", "/api/clients", json!({ "client": { "firstName": "X" } })).await.0.as_u16();
+    assert_eq!(go(Req { header: false, ..base }).await, 403);
+    for o in ["http://malo.example", "null", "https://192.168.1.10:4600", "http://192.168.1.10:9999"] {
+        assert_eq!(go(Req { origin: Some(o), ..base }).await, 403, "{o}");
+    }
+    assert_eq!(go(Req { origin: Some("http://192.168.1.10:4600"), ..base }).await, 200);
+    // DNS rebinding: Origin y Host coinciden, pero son un dominio.
+    for host in ["malo.example:4600", "localhost.malo.example", "", "192.168.1.10.malo.example"] {
+        let origin = format!("http://{host}");
+        assert_eq!(go(Req { host, origin: Some(&origin), ..base }).await, 403, "{host}");
+        assert_eq!(w.call(&Req { host, ..base }, "GET", "/api/clients", Value::Null).await.0, 403, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn bloqueo_tras_cinco_pin_incorrectos() {
+    let w = Web::new();
+    w.setup().await;
+    let go = async |from: &str, pin: &str| w.call(&Req { from, ..OK }, "POST", "/api/auth/login", json!({ "userId": 1, "pin": pin })).await.0.as_u16();
+    // A la vez, para comprobar que no se cuela ninguno de más.
+    let (a, b, c, d, e, f, g) = tokio::join!(
+        go(MOVIL, "111112"), go(MOVIL, "111113"), go(MOVIL, "111114"), go(MOVIL, "111115"),
+        go(MOVIL, "111116"), go(MOVIL, "111117"), go(MOVIL, "111118")
+    );
+    let all = [a, b, c, d, e, f, g];
+    assert_eq!((all.iter().filter(|s| **s == 401).count(), all.iter().filter(|s| **s == 429).count()), (5, 2));
+    assert_eq!(go(MOVIL, PIN).await, 429, "ni con el correcto");
+    assert_eq!(go("192.168.1.51:1", PIN).await, 429, "ni desde otro móvil");
+    assert_eq!(go(PC, PIN).await, 200, "el PC no queda bloqueado por el WiFi");
+}
+
+#[tokio::test]
+async fn un_pin_propio_no_recupera_intentos_contra_otros() {
+    let w = Web::new();
+    let owner = w.setup().await;
+    let (ana, _) = w.barber(&owner).await;
+    let mut codes = vec![];
+    for _ in 0..6 {
+        codes.push(w.call(&OK, "POST", "/api/auth/login", json!({ "userId": 1, "pin": "111112" })).await.0.as_u16());
+        w.call(&OK, "POST", "/api/auth/login", json!({ "userId": ana, "pin": PIN2 })).await;
+    }
+    assert_eq!(codes, [401, 401, 401, 401, 401, 429]);
+}
+
+#[tokio::test]
+async fn pin_debil_o_mal_formado() {
+    let w = Web::new();
+    let pc = Req { from: PC, ..OK };
+    for pin in ["1234", "111111", "123456", "987654", "12345a", "4829151"] {
+        assert_eq!(w.call(&pc, "POST", "/api/auth/setup", json!({ "name": "D", "pin": pin })).await.0, 422, "{pin}");
+    }
+}
+
+#[tokio::test]
+async fn salir_cierra_la_sesion_en_el_servidor() {
+    let w = Web::new();
+    let owner = w.setup().await;
+    let q = Req { cookie: &owner, ..OK };
+    assert_eq!(w.call(&q, "GET", "/api/auth/me", Value::Null).await.0, 200);
+    assert_eq!(w.call(&q, "POST", "/api/auth/logout", Value::Null).await.0, 204);
+    assert_eq!(w.call(&q, "GET", "/api/auth/me", Value::Null).await.0, 401);
+}
+
+#[tokio::test]
+async fn subir_y_ver_una_foto() {
+    let w = Web::new();
+    let owner = w.setup().await;
+    let q = Req { cookie: &owner, ..OK };
+    let (_, c) = w.call(&q, "POST", "/api/clients", json!({ "client": { "firstName": "Marc" }, "consents": { "photos": true } })).await;
+    let mut jpg = Vec::new();
+    image::RgbImage::new(8, 8).write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+    let up = async |data: &[u8]| {
+        let mut b = b"--B\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"../../x.jpg\"\r\n\r\n".to_vec();
+        b.extend(data);
+        b.extend(b"\r\n--B--\r\n");
+        let res = w.raw(&q, "POST", &format!("/api/clients/{}/photos", c["id"]), "multipart/form-data; boundary=B", b).await;
+        (res.status(), serde_json::from_slice::<Value>(&res.into_body().collect().await.unwrap().to_bytes()).unwrap())
+    };
+    let (s, p) = up(&jpg).await;
+    assert_eq!(s, 200, "{p}");
+    assert_eq!(up(b"<script>").await.0, 422);
+    assert_eq!(up(&vec![0; 21 * 1024 * 1024]).await.0, 413);
+    let res = w.raw(&q, "GET", &format!("/api/photos/{}?size=thumb", p["id"]), "", vec![]).await;
+    assert_eq!((res.status().as_u16(), &res.headers()["content-type"], &res.headers()["cache-control"]), (200, &"image/jpeg".parse().unwrap(), &"no-store".parse().unwrap()));
+}
+
+#[tokio::test]
+async fn los_campos_desconocidos_se_rechazan() {
+    let w = Web::new();
+    let owner = w.setup().await;
+    let b = json!({ "client": { "firstName": "X", "createdBy": 99 } });
+    let (s, v) = w.call(&Req { cookie: &owner, ..OK }, "POST", "/api/clients", b).await;
+    assert_eq!((s.as_u16(), v["error"].is_string()), (422, true));
+}

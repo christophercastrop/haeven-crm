@@ -1,0 +1,8 @@
+[
+  { "category": "Barbería", "name": "Corte", "durationMin": 45, "priceEur": 20 },
+  { "category": "Barbería", "name": "Corte + barba", "durationMin": 60, "priceEur": 30 },
+  { "category": "Barbería", "name": "Barba", "durationMin": 30, "priceEur": 12 },
+  { "category": "Extras", "name": "Masaje capilar", "durationMin": 10, "priceEur": 8 },
+  { "category": "Extras", "name": "Peinado", "durationMin": 15, "priceEur": 10 },
+  { "category": "Bonos", "name": "Tratamiento, 5 sesiones", "durationMin": 20, "priceEur": 90, "sessions": 5 }
+]
