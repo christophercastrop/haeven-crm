@@ -7,7 +7,7 @@ import { useSession } from "../session";
 import type { Client, ConsentKind, Consents, TraitDef, Traits } from "../types";
 import { Banner, Button, Chip, IconButton, Row, Select, Switch, TextField, useToast } from "../ui";
 
-export function Header({ title, sub, back }: { title: string; sub?: string; back: string }) {
+export function Header({ title, sub, back, action }: { title: string; sub?: string; back: string; action?: React.ReactNode }) {
   return (
     <header className="flex items-center gap-1 py-3 lg:pt-0">
       <span className="-ml-3 lg:ml-0">
@@ -17,6 +17,7 @@ export function Header({ title, sub, back }: { title: string; sub?: string; back
         <h1 className="line-clamp-2 font-display text-2xl leading-tight [overflow-wrap:anywhere]">{title}</h1>
         {sub && <p className="text-[15px] text-muted">{sub}</p>}
       </div>
+      {action}
     </header>
   );
 }

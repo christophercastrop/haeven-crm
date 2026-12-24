@@ -100,7 +100,7 @@ function Screens({ onLeave }: { onLeave: () => void }) {
   const { me, owner } = useSession();
   const { parts, query, key } = useRoute();
   const wide = useWide();
-  const [page = "hoy", idText, sub] = parts;
+  const [page = "hoy", idText, sub, visitText] = parts;
   const id = Number(idText);
   const [list, setList] = useState<"hoy" | "clientes">("hoy");
   useEffect(() => {
@@ -114,7 +114,7 @@ function Screens({ onLeave }: { onLeave: () => void }) {
   let detail = null;
   if (page === "cliente" && id) {
     const props = { id, query, back: from };
-    if (sub === "visita") detail = <CloseVisit key={key} {...props} />;
+    if (sub === "visita") detail = <CloseVisit key={key} {...props} visitId={visitText ? Number(visitText) : undefined} />;
     else if (sub === "cita") detail = <NewAppointment key={key} {...props} />;
     else detail = <ClientScreen key={key} {...props} />;
   } else if (page === "nuevo") {

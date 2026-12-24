@@ -5,12 +5,12 @@ import { fullName } from "../format";
 import { useUnsaved } from "../router";
 import { useSession } from "../session";
 import type { Client, ClientView, Consents } from "../types";
-import { Banner, Button, Loading, SaveBar, Section, Select, TextField, useToast } from "../ui";
+import { Banner, Button, Loading, SaveBar, Section, Select, Switch, TextField, useToast } from "../ui";
 import { ConsentSwitches, Header } from "./parts";
 
-export type Fields = { firstName: string; lastName: string; phone: string; email: string; notes: string };
+export type Fields = { firstName: string; lastName: string; phone: string; email: string; notes: string; knownBefore: boolean };
 type Errors = Partial<Record<keyof Fields, string>>;
-const EMPTY: Fields = { firstName: "", lastName: "", phone: "", email: "", notes: "" };
+const EMPTY: Fields = { firstName: "", lastName: "", phone: "", email: "", notes: "", knownBefore: false };
 
 export const toFields = (c: Client): Fields => ({
   firstName: c.firstName,
@@ -18,6 +18,7 @@ export const toFields = (c: Client): Fields => ({
   phone: c.phone ?? "",
   email: c.email ?? "",
   notes: c.notes ?? "",
+  knownBefore: c.knownBefore,
 });
 export const clientBody = (f: Fields) => f;
 
@@ -32,13 +33,16 @@ export function clientErrors(f: Fields): Errors {
 }
 
 export function ClientFields({ value, onChange, errors, notes }: { value: Fields; onChange: (f: Fields) => void; errors: Errors; notes?: boolean }) {
-  const set = (k: keyof Fields) => (v: string) => onChange({ ...value, [k]: v });
+  const set = (k: Exclude<keyof Fields, "knownBefore">) => (v: string) => onChange({ ...value, [k]: v });
   return (
     <div className="grid gap-4 sm:grid-cols-2">
       <TextField label="Nombre" required value={value.firstName} onChange={set("firstName")} error={errors.firstName} maxLength={60} autoComplete="off" />
       <TextField label="Apellidos" value={value.lastName} onChange={set("lastName")} maxLength={80} autoComplete="off" help="Como aparece en Treatwell." />
       <TextField label="Teléfono" type="tel" value={value.phone} onChange={set("phone")} error={errors.phone} maxLength={30} autoComplete="off" />
       <TextField label="Email" type="email" value={value.email} onChange={set("email")} error={errors.email} maxLength={120} autoComplete="off" />
+      <div className="sm:col-span-2">
+        <Switch label="Ya era cliente" help="Venía antes de usar esta app: no saldrá como «Primera vez»." on={value.knownBefore} onChange={(knownBefore) => onChange({ ...value, knownBefore })} />
+      </div>
       {notes && (
         <div className="sm:col-span-2">
           <TextField area label="Notas" value={value.notes} onChange={set("notes")} maxLength={500} help="No apuntes temas de salud." />
@@ -50,13 +54,14 @@ export function ClientFields({ value, onChange, errors, notes }: { value: Fields
 
 const pad = (n: number) => String(n).padStart(2, "0");
 function useSlot() {
+  const { me, owner } = useSession();
   const [slot, setSlot] = useState(() => {
     const d = new Date(Math.ceil(Date.now() / 3e5) * 3e5);
-    return { date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, time: `${pad(d.getHours())}:${pad(d.getMinutes())}`, service: "" };
+    return { date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, time: `${pad(d.getHours())}:${pad(d.getMinutes())}`, service: "", barber: String(me.id) };
   });
   const at = new Date(`${slot.date}T${slot.time}`);
   const ok = !Number.isNaN(at.getTime());
-  return { slot, setSlot, ok, body: () => ({ startsAt: at.toISOString(), serviceId: slot.service ? Number(slot.service) : null }) };
+  return { slot, setSlot, ok, body: () => ({ startsAt: at.toISOString(), serviceId: slot.service ? Number(slot.service) : null, ...(owner ? { barberId: Number(slot.barber) } : {}) }) };
 }
 
 function SlotFields({ s }: { s: ReturnType<typeof useSlot> }) {
@@ -75,6 +80,11 @@ function SlotFields({ s }: { s: ReturnType<typeof useSlot> }) {
             options={[{ value: "", label: "Se decide al llegar" }, ...meta.services.map((x) => ({ value: String(x.id), label: `${x.name} (${x.category})` }))]}
           />
         </div>
+        {owner && meta.team.length > 1 && (
+          <div className="sm:col-span-2">
+            <Select label="¿Quién lo atiende?" value={slot.barber} onChange={(barber) => setSlot({ ...slot, barber })} options={meta.team.map((u) => ({ value: String(u.id), label: u.name }))} />
+          </div>
+        )}
       </div>
     </Section>
   );
@@ -169,7 +179,15 @@ export function NewAppointment({ id, back }: { id: number; back: string }) {
   return (
     <>
       <Header title={data ? fullName(data.client) : "Cita"} sub="Nueva cita" back={`/cliente/${id}`} />
-      {error ? <Banner tone="danger" icon={CircleAlert}>{message(error)}</Banner> : !data ? <Loading /> : <SlotFields s={slot} />}
+      {error ? (
+        <Banner tone="danger" icon={CircleAlert}>
+          {message(error)}
+        </Banner>
+      ) : !data ? (
+        <Loading />
+      ) : (
+        <SlotFields s={slot} />
+      )}
       <p className="mt-3 text-sm text-muted">Esta cita no se crea en Treatwell. Bloquea allí el hueco si hace falta.</p>
       <SaveBar>
         {failed && (

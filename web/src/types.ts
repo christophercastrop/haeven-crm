@@ -5,6 +5,7 @@ export type UserName = { id: number; name: string };
 export type TraitDef = { key: string; label: string; multi: boolean; options: string[]; freeText: boolean };
 export type Traits = Record<string, string[]>;
 
+export type ServiceKind = "cut" | "beard" | "both" | "other";
 export type Service = {
   id: number;
   category: string;
@@ -14,11 +15,13 @@ export type Service = {
   sessions: number;
   active: boolean;
   uses: number;
+  kind: ServiceKind;
 };
 
 export type Meta = {
   traits: TraitDef[];
   traitMaxChars: number;
+  recipe: TraitDef[];
   paymentMethods: { key: string; label: string }[];
   services: Service[];
   team: UserName[];
@@ -34,8 +37,10 @@ export type Appointment = {
   serviceId: number | null;
   serviceName: string | null;
   durationMin: number | null;
+  barberId: number | null;
   barberName: string | null;
   isNew: boolean;
+  locked: boolean;
 };
 export type Agenda = { date: string; today: string; appointments: Appointment[] };
 
@@ -49,6 +54,7 @@ export type Client = {
   phone: string | null;
   email: string | null;
   notes: string | null;
+  knownBefore: boolean;
   consents: Consents;
   withdrawals: Consents;
   createdAt: string;
@@ -62,15 +68,21 @@ export type ClientSummary = {
   visitCount: number;
   pendingWithdrawal: boolean;
 };
+export type Recipe = Record<string, string>;
+export type Covered = "subscription" | "voucher";
 export type Visit = {
   id: number;
+  barberId: number;
+  canEdit: boolean;
+  edited: boolean;
+  recipe: Recipe;
   visitedAt: string;
   barberName: string;
   paymentMethod?: string;
   totalCents?: number;
   cutNotes: string | null;
   nextTopic: string | null;
-  services: { id: number; name: string; priceCents?: number }[];
+  services: { id: number; name: string; priceCents?: number; coveredBy: Covered | null }[];
 };
 export type Photo = { id: number; visitId: number | null; createdAt: string };
 export type ClientView = {
@@ -81,7 +93,9 @@ export type ClientView = {
   visitCount: number;
   daysSinceLastVisit: number | null;
   avgIntervalDays: number | null;
-  openAppointment: { id: number; startsAt: string; serviceId: number | null } | null;
+  openAppointment: { id: number; startsAt: string; serviceId: number | null; barberId: number | null } | null;
+  lastCut: Visit | null;
+  pendingTopic: string | null;
 };
 
 export type BackupStatus = {

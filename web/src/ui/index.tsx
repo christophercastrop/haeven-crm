@@ -247,7 +247,7 @@ export function Row({ icon: Icon, title, summary, children }: { icon?: LucideIco
   );
 }
 
-export function Sheet({ open, title, onClose, children }: { open: boolean; title: string; onClose: () => void } & Kids) {
+export function Sheet({ open, title, onClose, full, children }: { open: boolean; title: string; onClose: () => void; full?: boolean } & Kids) {
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
   useEffect(() => {
@@ -264,7 +264,7 @@ export function Sheet({ open, title, onClose, children }: { open: boolean; title
         onClose();
       }}
       onClick={(e) => e.target === ref.current && onClose()}
-      className="m-0 mt-auto max-h-[88dvh] w-full max-w-none overflow-y-auto rounded-t-3xl border border-line bg-panel p-0 text-cream sm:m-auto sm:max-w-lg sm:rounded-3xl"
+      className={`w-full overflow-y-auto bg-panel p-0 text-cream ${full ? "m-0 h-dvh max-h-none max-w-none" : "m-0 mt-auto max-h-[88dvh] max-w-none rounded-t-3xl border border-line sm:m-auto sm:max-w-lg sm:rounded-3xl"}`}
     >
       {open && (
         <div className="p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
@@ -329,20 +329,20 @@ export function Toasts({ children }: Kids) {
   const add = useCallback((text: string, o: { bad?: boolean; undo?: () => void } = {}) => {
     const id = ++n.current;
     setList((l) => [...l.slice(-2), { id, text, ...o }]);
-    setTimeout(() => setList((l) => l.filter((t) => t.id !== id)), o.bad ? 9000 : UNDO_MS);
+    setTimeout(() => setList((l) => l.filter((t) => t.id !== id)), o.bad ? 9000 : o.undo ? UNDO_MS : 3000);
   }, []);
   return (
     <ToastCtx.Provider value={add}>
       {children}
       <div role="status" className="pointer-events-none fixed inset-x-4 bottom-24 z-50 grid justify-items-center gap-2 lg:bottom-8">
         {list.map((t) => (
-          <div key={t.id} className={`pointer-events-auto flex min-h-12 max-w-md items-center gap-3 rounded-xl border-[1.5px] bg-raised px-4 py-2 shadow-xl ${t.bad ? "border-danger" : "border-ok"}`}>
+          <div key={t.id} className={`flex min-h-12 max-w-md items-center gap-3 rounded-xl border-[1.5px] bg-raised px-4 py-2 shadow-xl ${t.bad ? "border-danger" : "border-ok"}`}>
             {!t.bad && <Check size={20} className="shrink-0 text-ok" aria-hidden />}
             <span>{t.text}</span>
             {t.undo && (
               <button
                 type="button"
-                className="min-h-12 px-2 font-semibold text-gold"
+                className="pointer-events-auto min-h-12 px-2 font-semibold text-gold"
                 onClick={() => {
                   t.undo!();
                   setList((l) => l.filter((x) => x.id !== t.id));

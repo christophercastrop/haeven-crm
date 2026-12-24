@@ -2,8 +2,8 @@ import { CircleAlert, FolderOpen, HardDriveDownload, KeyRound, ListChecks, Scrol
 import { useRef, useState } from "react";
 import { api, changed, message, useLoad } from "../api";
 import { euro, fDayTime, parseEuro, plural } from "../format";
-import type { AuditRow, BackupStatus, Role, Service } from "../types";
-import { Banner, Button, Loading, Section, Sheet, Switch, TextField, useToast } from "../ui";
+import type { AuditRow, BackupStatus, Role, Service, ServiceKind } from "../types";
+import { Banner, Button, Loading, Section, Select, Sheet, Switch, TextField, useToast } from "../ui";
 
 export function Settings() {
   return (
@@ -59,9 +59,7 @@ function Backups() {
           </Banner>
         )}
         <p>{b.last ? `Última: ${fDayTime(b.last)} · ${plural(b.count, "copia guardada", "copias guardadas")}` : "Todavía no hay ninguna copia."}</p>
-        {b.sameDisk && (
-          <Banner icon={CircleAlert}>Se guardan en este mismo PC. Si se rompe el disco, se pierden. Elige un USB o una carpeta de la nube.</Banner>
-        )}
+        {b.sameDisk && <Banner icon={CircleAlert}>Se guardan en este mismo PC. Si se rompe el disco, se pierden. Elige un USB o una carpeta de la nube.</Banner>}
         <div className="grid gap-3 sm:grid-cols-2">
           <Button disabled={!b.ready} busy={busy} icon={HardDriveDownload} onClick={() => run(async () => (await api("POST", "/backup"), await reload(), "Copia hecha y verificada"))}>
             Hacer copia ahora
@@ -101,7 +99,11 @@ function Backups() {
       </Sheet>
       <Sheet open={folder !== null} title="Carpeta de las copias" onClose={() => setFolder(null)}>
         <TextField label="Ruta de la carpeta" required value={folder ?? ""} onChange={setFolder} placeholder="E:\Copias" help="La carpeta debe existir. Las copias van cifradas." />
-        <Button className="mt-4 w-full" busy={busy} onClick={async () => (await run(async () => (await api("PUT", "/backup/folder", { path: folder }), await reload(), "Carpeta guardada"))) && setFolder(null)}>
+        <Button
+          className="mt-4 w-full"
+          busy={busy}
+          onClick={async () => (await run(async () => (await api("PUT", "/backup/folder", { path: folder }), await reload(), "Carpeta guardada"))) && setFolder(null)}
+        >
           Guardar carpeta
         </Button>
       </Sheet>
@@ -165,7 +167,16 @@ function Team() {
       <Sheet open={edit !== null} title={edit === "new" ? "Añadir barbero" : `Nuevo PIN de ${edit?.name}`} onClose={() => setEdit(null)}>
         <div className="space-y-4">
           {edit === "new" && <TextField label="Nombre" required value={name} onChange={setName} maxLength={40} autoComplete="off" />}
-          <TextField label="PIN de 6 números" required inputMode="numeric" maxLength={6} value={pin} onChange={setPin} autoComplete="off" help={edit === "new" ? "Díselo en persona." : "Se cerrará la sesión en sus dispositivos."} />
+          <TextField
+            label="PIN de 6 números"
+            required
+            inputMode="numeric"
+            maxLength={6}
+            value={pin}
+            onChange={setPin}
+            autoComplete="off"
+            help={edit === "new" ? "Díselo en persona." : "Se cerrará la sesión en sus dispositivos."}
+          />
           <Button className="w-full" busy={busy} onClick={save}>
             Guardar
           </Button>
@@ -220,11 +231,19 @@ export function CatalogImport({ onDone }: { onDone: () => void }) {
   );
 }
 
+const KINDS: { value: ServiceKind; label: string }[] = [
+  { value: "cut", label: "Corte" },
+  { value: "beard", label: "Barba" },
+  { value: "both", label: "Corte y barba" },
+  { value: "other", label: "Otro" },
+];
+
 function Catalog() {
   const { data, reload } = useLoad<Service[]>("/services");
   const { busy, run } = useAction();
   const [edit, setEdit] = useState<Service | null>(null);
   const [price, setPrice] = useState("");
+  const [kind, setKind] = useState<ServiceKind>("other");
   const [load, setLoad] = useState(false);
   const eur = parseEuro(price);
   const patch = (id: number, body: object, text: string) => run(async () => (await api("PATCH", `/services/${id}`, body), await reload(), changed(), text));
@@ -241,14 +260,21 @@ function Catalog() {
                 .map((s) => (
                   <li key={s.id} className="flex items-center gap-2">
                     <div className="min-w-0 flex-1">
-                      <Switch label={s.name} help={s.active ? "Se ofrece" : "Oculto"} on={s.active} disabled={busy} onChange={(active) => patch(s.id, { active }, active ? "Servicio visible" : "Servicio oculto")} />
+                      <Switch
+                        label={s.name}
+                        help={s.active ? "Se ofrece" : "Oculto"}
+                        on={s.active}
+                        disabled={busy}
+                        onChange={(active) => patch(s.id, { active }, active ? "Servicio visible" : "Servicio oculto")}
+                      />
                     </div>
                     <Button
                       kind="plain"
                       className="!px-2 tabular-nums"
-                      aria-label={`Cambiar precio de ${s.name}, ahora ${euro(s.priceCents)}`}
+                      aria-label={`Cambiar ${s.name}, ahora ${euro(s.priceCents)}`}
                       onClick={() => {
                         setPrice(String(s.priceCents / 100).replace(".", ","));
+                        setKind(s.kind);
                         setEdit(s);
                       }}
                     >
@@ -264,9 +290,20 @@ function Catalog() {
         Cargar servicios
       </Button>
       <Sheet open={!!edit} title={edit?.name ?? ""} onClose={() => setEdit(null)}>
-        <TextField label="Precio (€)" required inputMode="decimal" value={price} onChange={setPrice} error={eur === null ? "Escribe un número, por ejemplo 22 o 22,50." : null} help="Las visitas ya guardadas conservan su precio." />
-        <Button className="mt-4 w-full" busy={busy} disabled={eur === null} onClick={async () => (await patch(edit!.id, { priceEur: eur }, "Precio guardado")) && setEdit(null)}>
-          Guardar precio
+        <TextField
+          label="Precio (€)"
+          required
+          inputMode="decimal"
+          value={price}
+          onChange={setPrice}
+          error={eur === null ? "Escribe un número, por ejemplo 22 o 22,50." : null}
+          help="Las visitas ya guardadas conservan su precio."
+        />
+        <div className="mt-4">
+          <Select label="Tipo de trabajo" value={kind} onChange={(k) => setKind(k as ServiceKind)} options={KINDS} help="Decide qué cuenta como «último corte» y qué se apunta al cerrar." />
+        </div>
+        <Button className="mt-4 w-full" busy={busy} disabled={eur === null} onClick={async () => (await patch(edit!.id, { priceEur: eur, kind }, "Servicio guardado")) && setEdit(null)}>
+          Guardar servicio
         </Button>
       </Sheet>
       <Sheet open={load} title="Cargar servicios" onClose={() => setLoad(false)}>
@@ -295,6 +332,9 @@ const ACTIONS: Record<string, string> = {
   client_delete: "borró un cliente",
   traits_update: "cambió preferencias",
   visit_create: "cerró una visita",
+  visit_update: "corrigió una visita",
+  visit_delete: "anuló una visita",
+  topic_done: "marcó un tema como hablado",
   photo_create: "añadió una foto",
   photo_delete: "borró una foto",
   appointment_create: "añadió una cita",
@@ -305,7 +345,8 @@ const ACTIONS: Record<string, string> = {
   service_update: "cambió un servicio",
 };
 const describe = (a: string) =>
-  ACTIONS[a] ?? (a.startsWith("consent_grant") ? "guardó un permiso" : a.startsWith("consent_withdraw_requested") ? "pidió retirar un permiso" : a.startsWith("consent_withdraw") ? "retiró un permiso" : a);
+  ACTIONS[a] ??
+  (a.startsWith("consent_grant") ? "guardó un permiso" : a.startsWith("consent_withdraw_requested") ? "pidió retirar un permiso" : a.startsWith("consent_withdraw") ? "retiró un permiso" : a);
 
 function Audit() {
   const [open, setOpen] = useState(false);

@@ -28,3 +28,10 @@ export const parseEuro = (s: string) => {
 export const fullName = (c: { firstName: string; lastName: string | null }) => [c.firstName, c.lastName].filter(Boolean).join(" ");
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 export const ago = (days: number) => (days <= 0 ? "hoy" : days === 1 ? "ayer" : `hace ${days} días`);
+
+/** «Lados: 1,5 · Degradado: Medio», en el orden en que se apunta. */
+export const recipeText = (defs: { key: string; label: string }[], r: Record<string, string>) =>
+  defs
+    .filter((d) => r[d.key])
+    .map((d) => `${d.label}: ${r[d.key]}`)
+    .join(" · ");

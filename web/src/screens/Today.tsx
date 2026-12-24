@@ -108,16 +108,21 @@ function Card({ a, big, selected }: { a: Appointment; big?: boolean; selected: b
             </span>
           )}
           {!a.clientId && <span className="text-gold">Falta confirmar quién es</span>}
+          {a.locked && <span className="text-muted">La ficha la abre el responsable</span>}
         </span>
       </span>
-      {a.clientId && <ChevronRight size={20} className="shrink-0 text-muted" aria-hidden />}
+      {a.clientId && !a.locked && <ChevronRight size={20} className="shrink-0 text-muted" aria-hidden />}
     </>
   );
   const cls = `flex w-full items-center gap-4 rounded-2xl border-[1.5px] p-4 ${selected ? "border-gold bg-gold-soft" : big ? "border-gold bg-panel" : "border-line bg-panel"}`;
-  if (!a.clientId) return <div className={cls}>{inner}</div>;
-  const q = a.status === "booked" ? `?cita=${a.id}${a.serviceId ? `&servicio=${a.serviceId}` : ""}` : "";
+  if (!a.clientId || a.locked) return <div className={cls}>{inner}</div>;
+  const q = new URLSearchParams();
+  if (a.status !== "done") q.set("cita", String(a.id));
+  if (a.status !== "done" && a.status !== "booked") q.set("estado", a.status);
+  if (a.serviceId) q.set("servicio", String(a.serviceId));
+  if (a.barberId) q.set("barbero", String(a.barberId));
   return (
-    <a href={`#/cliente/${a.clientId}${q}`} aria-current={selected || undefined} className={`${cls} hover:bg-raised`}>
+    <a href={`#/cliente/${a.clientId}${q.has("cita") ? `?${q}` : ""}`} aria-current={selected || undefined} className={`${cls} hover:bg-raised`}>
       {inner}
     </a>
   );

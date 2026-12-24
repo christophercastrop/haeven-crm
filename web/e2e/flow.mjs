@@ -136,6 +136,7 @@ const check = (n, ok, x = "") => {
     requestId: "semilla-002",
     serviceIds: [S[1].id],
     paymentMethod: "treatwell",
+    recipe: { lados: "1,5", degradado: "Medio", arriba: "Tijera", nuca: "Difuminada", barba: "A navaja" },
     cutNotes: "2 a los lados, tijera arriba. Barba perfilada a navaja.",
     nextTopic: "el viaje a Lisboa",
     traits: { bebida: ["Cortado"], conversacion: ["Le gusta hablar"], aficiones: ["Pádel", "Motor"], profesion: ["Electricista"] },
@@ -169,9 +170,11 @@ const check = (n, ok, x = "") => {
   await shot(p, "07-cerrar");
   check("servicio de la cita marcado", (await p.getByRole("button", { pressed: true }).count()) === 1);
   check("botón con total", await p.getByRole("button", { name: /Guardar visita · / }).isVisible());
-  await p.getByRole("button", { name: /^Notas/ }).click();
-  await p.getByRole("button", { name: "Repetir las del último corte" }).click();
-  check("repetir notas", (await p.getByLabel("Cómo se ha hecho el corte").inputValue()).startsWith("2 a los"));
+  await p.getByRole("button", { name: /^Corte/, expanded: false }).last().click();
+  await p.getByRole("button", { name: "Igual que la última vez" }).click();
+  check("repetir receta", await p.getByRole("button", { name: "1,5", exact: true, pressed: true }).isVisible());
+  await p.getByRole("button", { name: "2", exact: true }).click();
+  check("repetir notas", (await p.getByLabel("Algo más sobre el corte").inputValue()).startsWith("2 a los"));
   await p.getByRole("button", { name: /^Preferencias/ }).click();
   await p.getByRole("button", { name: /^Pago/ }).click();
   await axe(p, "cerrar abierto");
@@ -181,7 +184,7 @@ const check = (n, ok, x = "") => {
   await p.getByRole("dialog", { name: "Hay cambios sin guardar" }).waitFor();
   await shot(p, "09-aviso");
   await p.getByRole("button", { name: "Seguir aquí" }).click();
-  check("sigue lo escrito", (await p.getByLabel("Cómo se ha hecho el corte").inputValue()).length > 5);
+  check("sigue lo escrito", (await p.getByLabel("Algo más sobre el corte").inputValue()).length > 5);
   // foto
   await p.getByRole("button", { name: /^Foto/ }).click();
   const jpg = await p.evaluate(() => {
@@ -203,11 +206,11 @@ const check = (n, ok, x = "") => {
   await mo.clearCookies();
   await p.getByRole("button", { name: /Guardar visita/ }).click();
   await p.getByText("Tu sesión ha terminado. Entra otra vez").waitFor();
-  for (const k of "482915") await p.getByRole("button", { name: k, exact: true }).click();
+  for (const k of "482915") await p.getByLabel(k, { exact: true }).click();
   await p.getByRole("button", { name: /Guardar visita/ }).waitFor();
   check(
     "sesión caducada no pierde datos",
-    (await p.getByLabel("Cómo se ha hecho el corte").inputValue()).length > 5 && (await p.getByAltText("Foto 1").isVisible()),
+    (await p.getByLabel("Algo más sobre el corte").inputValue()).length > 5 && (await p.getByAltText("Foto 1").isVisible()),
   );
   // falla la foto
   await p.route("**/photos", (r) => r.abort());
@@ -227,6 +230,29 @@ const check = (n, ok, x = "") => {
     `${v.visitCount}/${v.photos.length}`,
   );
   check("cita cerrada", !v.openAppointment);
+  check("receta guardada con lo cambiado", v.visits[0].recipe.lados === "2" && v.visits[0].recipe.degradado === "Medio", JSON.stringify(v.visits[0].recipe));
+  // corte a pantalla completa y tema hablado
+  await p.getByRole("button", { name: "Lo mismo que la última vez" }).click();
+  await p.getByAltText("Último corte ampliado").waitFor();
+  await p.waitForTimeout(200);
+  await axe(p, "último corte");
+  await shot(p, "23-ultimo-corte");
+  await p.getByRole("button", { name: "Cerrar", exact: true }).click();
+  await p.getByRole("button", { name: "Ya lo hemos hablado" }).click();
+  await p.getByRole("button", { name: "Ya lo hemos hablado" }).waitFor({ state: "detached" });
+  // corregir: pasa a estar incluida en su plan
+  await p.getByRole("tab", { name: "Historial" }).click();
+  await shot(p, "24-historial", true);
+  await p.getByRole("button", { name: /^Corregir la visita/ }).first().click();
+  await p.getByRole("button", { name: /^Pago/ }).click();
+  for (const s of await p.getByRole("combobox").filter({ hasText: "Incluido en su plan" }).all()) await s.selectOption("subscription");
+  await axe(p, "corregir");
+  await shot(p, "25-corregir", true);
+  check("incluido suma 0 y no pide pago", (await p.getByRole("button", { name: /Guardar cambios · 0/ }).isVisible()) && (await p.getByLabel("¿Cómo ha pagado?").count()) === 0);
+  await p.getByRole("button", { name: /Guardar cambios/ }).click();
+  await p.getByText("Visita corregida").waitFor();
+  v = await api("GET", "/clients/" + marc.c);
+  check("corrección guardada", v.visits[0].totalCents === 0 && v.visits[0].edited && v.visits[0].recipe.lados === "2" && v.photos.length === 1);
   await p.getByRole("tab", { name: "Fotos" }).click();
   await p.getByRole("button", { name: /Ver foto/ }).click();
   await p.getByRole("button", { name: "Borrar foto" }).click();
@@ -298,6 +324,29 @@ const check = (n, ok, x = "") => {
   await p.getByText("Pide borrar datos").waitFor();
   await axe(p, "clientes");
   await shot(p, "22-clientes");
+  // «No vino» se puede deshacer
+  await p.goto(B + "/#/hoy");
+  await p.getByRole("link", { name: /Nuria/ }).click();
+  await p.getByRole("button", { name: "Opciones de cita" }).click();
+  await p.getByRole("button", { name: "No ha venido" }).click();
+  await p.getByRole("link", { name: /Nuria.*No vino/s }).click();
+  await p.getByRole("button", { name: "Sí ha venido" }).click();
+  await p.getByRole("button", { name: "Cerrar visita" }).waitFor();
+  // la visita se atribuye al barbero de la cita, aunque la cierre el responsable
+  await p.goto(B + "/#/clientes");
+  await p.getByRole("link", { name: /Nuria/ }).click();
+  await p.getByRole("button", { name: "Opciones de cita" }).click();
+  await p.getByRole("button", { name: "Darle otra cita" }).click();
+  await p.getByLabel("¿Quién lo atiende?").selectOption({ label: "Ana" });
+  await p.waitForTimeout(400);
+  await axe(p, "nueva cita");
+  await p.getByRole("button", { name: "Guardar cita" }).click();
+  await p.getByText("Cita guardada").waitFor();
+  await p.goto(B + "/#/hoy");
+  await p.getByRole("link", { name: /Nuria.*Ana/s }).click();
+  await p.getByRole("button", { name: "Cerrar visita" }).click();
+  await p.getByRole("heading", { name: "Servicio" }).waitFor();
+  check("barbero de la cita elegido", await p.getByRole("button", { name: /Barbero e importe.*Ana/ }).isVisible());
   // PC
   await d.reload();
   await d.getByRole("link", { name: /Marc/ }).click();
