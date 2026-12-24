@@ -1252,3 +1252,47 @@ fn aviso_solo_de_citas_pendientes_que_empiezan_pronto() {
         "un PC que despierta tarde no avisa de lo pasado"
     );
 }
+
+#[test]
+fn recuperar_exige_app_vacia_y_no_hereda_lo_del_pc_antiguo() {
+    let t = shop();
+    t.s.set_setting("backup_dir", "/no/existe/usb").unwrap();
+    t.s.set_setting("lan", "1").unwrap();
+    let file = backup_of(&t, "frase");
+
+    // Con usuarios no se pisa nada, aunque la ruta HTTP dejara pasar la petición.
+    let mut busy = shop();
+    fails!(
+        busy.s.recover(&file, "frase", || Ok(())),
+        Error::Conflict(_)
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path()).unwrap();
+    // Si no se puede guardar la frase, no se cambia nada.
+    assert!(
+        s.recover(&file, "frase", || Err(Error::invalid("x")))
+            .is_err()
+    );
+    assert!(s.needs_setup().unwrap());
+    s.recover(&file, "frase", || Ok(())).unwrap();
+    assert!(!s.needs_setup().unwrap());
+    assert_eq!(s.setting("backup_dir").unwrap(), None);
+    assert_eq!(s.setting("lan").unwrap(), None);
+    no_leftovers(dir.path());
+}
+
+#[test]
+fn una_copia_sin_usuarios_no_se_recupera() {
+    let old = tempfile::tempdir().unwrap();
+    let copies = old.path().join("copias");
+    let file = Store::open(old.path())
+        .unwrap()
+        .snapshot()
+        .unwrap()
+        .write(&copies, "frase")
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path()).unwrap();
+    fails!(s.recover(&file, "frase", || Ok(())), Error::Invalid(_));
+}

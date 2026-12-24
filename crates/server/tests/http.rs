@@ -988,6 +988,32 @@ async fn recuperar_una_copia_en_un_pc_nuevo() {
         200,
         "las copias siguen"
     );
+    // El PC antiguo tenía el móvil encendido; en el nuevo se decide otra vez.
+    let movil = new.call(&OK, "GET", "/api/auth/start", Value::Null).await.0;
+    let saved = Store::open(new.dir.path()).unwrap().setting("lan").unwrap();
+    assert_eq!((movil.as_u16(), saved), (403, None));
     // Ya configurada: no se puede pisar.
     assert_eq!(go(PC, &phrase, &file).await, 409);
+}
+
+#[tokio::test]
+async fn un_barbero_no_cambia_los_ajustes_del_pc_ni_aunque_reciba_un_error() {
+    let w = Web::new();
+    let owner = w.setup().await;
+    let (_, ana) = w.barber(&owner).await;
+    let change = json!({ "lan": false, "autostart": true, "notices": false });
+    let q = |cookie| Req {
+        from: PC,
+        cookie,
+        ..OK
+    };
+    assert_eq!(w.call(&q(&ana), "PUT", "/api/device", change).await.0, 403);
+    let (_, v) = w.call(&q(&owner), "GET", "/api/device", Value::Null).await;
+    assert_eq!(
+        (&v["lan"], &v["desktop"]),
+        (
+            &json!(true),
+            &json!({ "autostart": false, "notices": true })
+        )
+    );
 }
