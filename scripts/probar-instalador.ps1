@@ -59,13 +59,22 @@ Check "arranca sin configurar" (Launch).needsSetup
 Check "sirve las pantallas" ((Invoke-WebRequest "http://127.0.0.1:4600/").Content -match "<div id=.root.")
 Start-Sleep 6
 Check "ventana abierta" ((Window) -eq "visible") (Window)
+# Que exista la ventana no basta: puede estar en blanco. Se espera a ver letras claras sobre el fondo oscuro.
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-try {
+$light = 0; $clock = [Diagnostics.Stopwatch]::StartNew()
+while ($light -lt 50 -and $clock.Elapsed.TotalSeconds -lt 90) {
+  Start-Sleep 2
   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
   $img = [System.Drawing.Bitmap]::new($b.Width, $b.Height)
   [System.Drawing.Graphics]::FromImage($img).CopyFromScreen(0, 0, 0, 0, $img.Size)
-  $img.Save("$PWD\prueba\ventana.png")
-} catch { Write-Host "Sin captura: $_" }
+  $light = 0
+  for ($y = 60; $y -lt $b.Height - 80; $y += 3) { for ($x = 20; $x -lt $b.Width - 20; $x += 3) { if ($img.GetPixel($x, $y).GetBrightness() -gt 0.6) { $light++ } } }
+}
+$img.Save("$PWD\prueba\ventana.png")
+Check "la ventana enseña contenido" ($light -ge 50) "$light puntos claros"
+Write-Host "     visto a los $([int]$clock.Elapsed.TotalSeconds + 6) s de abrir"
+Check "la página ha cargado" ((Get-Content "$data\registro.log" -Raw) -match "pantalla cargada")
+Copy-Item "$data\registro.log" prueba\
 $run = Run-Entry
 Check "arranca con Windows, en la bandeja" ($run -eq "`"$exe`" --oculta") $run
 

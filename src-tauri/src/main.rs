@@ -14,6 +14,7 @@ use haeven_core::Store;
 use haeven_server::{App, Config, Desktop, Secrets, router, spawn_daily_backups, spawn_notices};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_notification::NotificationExt;
@@ -171,6 +172,11 @@ fn start(app: &AppHandle, hidden: bool) -> Result<(), AnyError> {
     .maximized(true)
     .visible(!hidden)
     .background_color(tauri::window::Color(15, 14, 12, 255))
+    .on_page_load(|_, p| {
+        if p.event() == PageLoadEvent::Finished {
+            tracing::info!("pantalla cargada");
+        }
+    })
     .on_navigation(move |u| {
         u.scheme() == "http" && u.host_str() == Some("127.0.0.1") && u.port() == Some(PORT)
     })
